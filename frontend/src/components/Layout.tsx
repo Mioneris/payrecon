@@ -15,6 +15,7 @@ export function Layout() {
           <nav className="nav">
             <NavLink to="/catalog">Каталог</NavLink>
             <NavLink to="/orders">Заказы</NavLink>
+            <NavLink to="/history">История</NavLink>
             <NavLink to="/top-up">Пополнение</NavLink>
           </nav>
           <div className="who">
