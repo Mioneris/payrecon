@@ -22,7 +22,7 @@ payrecon-qa                          exited(11)              /home/<user>/projec
 <project-2>-micro-backend-qa              exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend/qa/stand/compose.qa.yml
 <project-2>-micro-backend-re-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-real-estate/qa/stand/compose.qa.yml
 <project-2>-micro-backend-tf-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-transport-fields/qa/stand/compose.qa.yml
-tg_bot                               exited(2)               /home/<user>/projects/tg_bot/docker-compose.yml
+<project-78>                               exited(2)               /home/<user>/projects/<project-78>/docker-compose.yml
 <project-8>-backend-qa             exited(4)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/qa/stand/compose.qa.yml
 <project-8>-local                  exited(2)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/docker-compose.local.yml
 63:| 6.2 | Acceptance: пополнение, R7, сверка, вебхуки, нагрузка — дорожка C | 4.2, 6.1 | none | todo |

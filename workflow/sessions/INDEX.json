@@ -9,15 +9,15 @@
    "first_message": "/model",
    "first_message_line": 8,
    "start_utc": "2026-12-21T05:44:09.982Z",
-   "end_utc": "2026-12-21T20:19:37.520Z",
-   "lines": 5524,
-   "bytes": 12547080,
+   "end_utc": "2026-12-21T20:32:21.120Z",
+   "lines": 5605,
+   "bytes": 12687114,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 5524,
-     "bytes": 12547080
+     "last_line": 5605,
+     "bytes": 12687114
     }
    ],
    "windows": {
@@ -1901,15 +1901,15 @@
    "first_message": "/continue .claude/scratchpad-workflow-export.md Финал подфазы 8.1 «Workflow и экспорт сессий» — шаг `final` ([[D-0037]]): подготовка (s1–s6) сделана дорожкой D, теперь — прогон на полном наборе сессий",
    "first_message_line": 8,
    "start_utc": "2026-12-21T20:19:02.015Z",
-   "end_utc": "2026-12-21T20:26:22.155Z",
-   "lines": 358,
-   "bytes": 3674459,
+   "end_utc": "2026-12-21T20:31:22.773Z",
+   "lines": 437,
+   "bytes": 3834226,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 358,
-     "bytes": 3674459
+     "last_line": 437,
+     "bytes": 3834226
     }
    ],
    "windows": {
@@ -1925,11 +1925,113 @@
    "files": [
     "sessions/lane-workflow/d7e0313e-7e04-404c-a2b5-0a38a7b325ef.jsonl"
    ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "c26c2662-3ceb-4d72-8b35-cb83fb254de6",
+   "phase": "8.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/plan Подфаза 8.2 «Приёмка глазами рекрутера и передача» глобального плана payrecon. Срок и порядок ([[D-0038]], решение владельца): сразу план, без `/investigate`; предел сдачи ≈03:40 — приёмка из кл",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T20:32:16.081Z",
+   "end_utc": "2026-12-21T20:36:14.597Z",
+   "lines": 301,
+   "bytes": 1299427,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 301,
+     "bytes": 1299427
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/c26c2662-3ceb-4d72-8b35-cb83fb254de6.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "860230b1-0d65-4c35-a942-3a29f73a2950",
+   "phase": "8.2",
+   "role": "реализация",
+   "slug": "recruiter-acceptance",
+   "first_message": "/continue .claude/scratchpad-recruiter-acceptance.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T20:36:10.400Z",
+   "end_utc": "2026-12-21T21:01:55.248Z",
+   "lines": 622,
+   "bytes": 3930221,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 622,
+     "bytes": 3930221
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/860230b1-0d65-4c35-a942-3a29f73a2950.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-scale",
+   "sid": "1a42e6fd-eeae-4046-a61c-f2ab739d60c2",
+   "phase": "7.1",
+   "role": "план и реализация (исправление)",
+   "slug": null,
+   "first_message": "Исправление по приёмке 8.2, подфаза-владелец 7.1, только документация, срок — 10 минут (предел сдачи 03:25, D-0038). Дефект (воспроизведён на чистом клоне 3de0ba6): после tests/acceptance/run.sh или `",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T20:48:17.203Z",
+   "end_utc": "2026-12-21T20:48:54.454Z",
+   "lines": 110,
+   "bytes": 634732,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 110,
+     "bytes": 634732
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-scale/1a42e6fd-eeae-4046-a61c-f2ab739d60c2.jsonl"
+   ]
   }
  ],
  "summary": {
-  "sessions": 47,
-  "windows": 58,
+  "sessions": 50,
+  "windows": 60,
   "subagents": {
    "Explore": 14,
    "docs-scout": 5,
@@ -1952,9 +2054,9 @@
     "subagents": {}
    },
    "исследование и план": {
-    "sessions": 15,
-    "windows": 24,
-    "windows_answered": 24,
+    "sessions": 16,
+    "windows": 26,
+    "windows_answered": 26,
     "subagents": {
      "Explore": 13,
      "docs-scout": 4,
@@ -1963,7 +2065,7 @@
     }
    },
    "реализация": {
-    "sessions": 14,
+    "sessions": 15,
     "windows": 10,
     "windows_answered": 10,
     "subagents": {
@@ -1990,7 +2092,7 @@
     "subagents": {}
    },
    "план и реализация (исправление)": {
-    "sessions": 2,
+    "sessions": 3,
     "windows": 1,
     "windows_answered": 1,
     "subagents": {
