@@ -1,4 +1,4 @@
-"""Write side: the catalog product an order is placed from, the orders, the accounts and their ledger.
+"""Write side: catalog products, orders, accounts and their ledger, top-ups, the journal of the operator's webhook.
 
 Locking reads take ``FOR NO KEY UPDATE``: it shuts out other changers of the row, but not inserts whose foreign key
 names it (their key check takes ``KEY SHARE``) — ids never change, so nothing such rows rely on can move under them.
@@ -13,20 +13,32 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
+from shop.application.ports import WebhookJournalEntry
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
 from shop.domain.order import Order
 from shop.domain.product import Product
+from shop.domain.top_up import TopUp
 from shop.infrastructure.persistence.mapper import (
     account_to_domain,
     ledger_entry_row,
     order_to_domain,
     order_to_model,
     product_to_domain,
+    top_up_row,
+    top_up_to_domain,
     update_account_model,
     update_order_model,
+    update_top_up_model,
+    webhook_event_to_model,
 )
-from shop.infrastructure.persistence.models import AccountModel, LedgerEntryModel, OrderModel, ProductModel
+from shop.infrastructure.persistence.models import (
+    AccountModel,
+    LedgerEntryModel,
+    OrderModel,
+    ProductModel,
+    TopUpModel,
+)
 from shop.infrastructure.persistence.visibility import visible
 
 
@@ -121,3 +133,60 @@ class SqlLedgerRepository:
             .returning(LedgerEntryModel.id)
         )
         return stored is not None
+
+
+class SqlTopUpRepository:
+    """One per unit of work. ``save`` writes onto the row ``get`` loaded, so the top-up must come from ``get``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._loaded: dict[uuid.UUID, TopUpModel] = {}
+
+    async def add_if_absent(self, top_up: TopUp) -> bool:
+        # ON CONFLICT on the customer's key: a parallel request with the same key waits on the unique index until the
+        # first commits, then yields to its row instead of failing the unit of work.
+        stored = await self._session.scalar(
+            insert(TopUpModel)
+            .values(top_up_row(top_up))
+            .on_conflict_do_nothing(constraint="uq_top_ups_customer_id_idempotency_key")
+            .returning(TopUpModel.id)
+        )
+        return stored is not None
+
+    async def get_by_key(self, customer_id: uuid.UUID, idempotency_key: str) -> TopUp | None:
+        # Served by uq_top_ups_customer_id_idempotency_key.
+        model = await self._session.scalar(
+            select(TopUpModel).where(
+                TopUpModel.customer_id == customer_id, TopUpModel.idempotency_key == idempotency_key
+            )
+        )
+        return top_up_to_domain(model) if model is not None else None
+
+    async def get(self, top_up_id: uuid.UUID, *, for_update: bool = False) -> TopUp | None:
+        statement = select(TopUpModel).where(TopUpModel.id == top_up_id)
+        if for_update:
+            statement = statement.with_for_update(of=TopUpModel, key_share=True).execution_options(
+                populate_existing=True
+            )
+        model = await self._session.scalar(statement)
+        if model is None:
+            return None
+        self._loaded[model.id] = model
+        return top_up_to_domain(model)
+
+    async def save(self, top_up: TopUp) -> None:
+        model = self._loaded.get(top_up.id)
+        if model is None:
+            msg = f"top-up {top_up.id} was not loaded by this repository"
+            raise RuntimeError(msg)
+        update_top_up_model(top_up, model)
+
+
+class SqlWebhookJournal:
+    """Insert only, on the unit of work's session: the row commits or rolls back with what it records."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, entry: WebhookJournalEntry) -> None:
+        self._session.add(webhook_event_to_model(entry))
