@@ -13,14 +13,26 @@ phase() {
     docker compose --profile acceptance run --rm -T "$@"
 }
 
+shop_started_at() {
+    docker inspect --format '{{.State.StartedAt}}' "$(docker compose ps -q shop-api)"
+}
+
 restart_scenario() {
     # `set -e` does not hold inside a function called from `||`: every step checks itself.
     echo "== restart of shop-api while the operator delivers (D-0041)" >&2
     state=$(phase acceptance python -m restart arrange) || return 1
+    started_before=$(shop_started_at) || return 1
     docker compose stop shop-api || return 1
     # --no-deps: without it compose would start the stopped shop for the run's dependencies.
     state=$(phase --no-deps acceptance python -m restart confirm "$state") || return 1
     docker compose up -d --wait --no-deps shop-api || return 1
+    started_after=$(shop_started_at) || return 1
+    # The proof of a new process: the token survives a restart now (a shared signing key, D-0043).
+    if [ "$started_before" = "$started_after" ]; then
+        echo "restart: FAILED: shop-api was not restarted (started at $started_before)" >&2
+        return 1
+    fi
+    echo "restart: shop-api started at $started_before, again at $started_after" >&2
     phase acceptance python -m restart verify "$state" >/dev/null || return 1
 }
 

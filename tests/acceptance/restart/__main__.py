@@ -3,8 +3,9 @@
 - ``arrange`` (the shop is up): a fresh buyer and a top-up of 40.00 at the operator;
 - ``confirm`` (the shop is stopped): the buyer pays by card; the operator's first webhook attempt fails against the
   stopped shop and is scheduled again;
-- ``verify`` (the shop is started again): the old token is refused — a new process, its signing key is in memory
-  (D-0013); after a new login the top-up is credited exactly once.
+- ``verify`` (the shop is started again — the host checks the container's start time): the token issued before the
+  restart still works, the signing key is shared through the environment (D-0043); the top-up is credited exactly
+  once.
 
 Each phase prints the state as one JSON line on stdout and its progress on stderr; a failed check exits 1.
 """
@@ -83,10 +84,9 @@ def confirm(_shop: httpx.Client, paymock: httpx.Client, merchant: dict[str, str]
 
 
 def verify(shop: httpx.Client, paymock: httpx.Client, merchant: dict[str, str], state: State) -> State:
-    stale = shop.get("/v1/account", headers=_bearer(state["token"]))
-    assert stale.status_code == httpx.codes.UNAUTHORIZED, f"old token after the restart: {stale.text}"
-    assert stale.json()["code"] == "token_invalid", stale.text
-    headers = _bearer(_login(shop, state["customer_id"]))
+    headers = _bearer(state["token"])
+    kept = shop.get("/v1/account", headers=headers)
+    assert kept.status_code == httpx.codes.OK, f"the token issued before the restart: {kept.text}"
 
     top_up = flows.wait_top_up(shop, headers, state["top_up_id"], {"succeeded"}, CREDIT_WAIT_S)
 
@@ -97,7 +97,7 @@ def verify(shop: httpx.Client, paymock: httpx.Client, merchant: dict[str, str], 
         {"trigger": d["trigger"], "status": d["status"], "attempt": d["attempt"], "response_code": d["response_code"]}
         for d in flows.deliveries(paymock, merchant, state["payment_id"])
     ]
-    _log(f"credited via {top_up['credited_via']}; old token refused; deliveries {attempts}")
+    _log(f"credited via {top_up['credited_via']}; the token survived the restart; deliveries {attempts}")
     return {**state, "credited_via": top_up["credited_via"], "deliveries": attempts}
 
 
