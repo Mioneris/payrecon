@@ -120,8 +120,8 @@ class TopUp(Entity[uuid.UUID]):
         self.credited_at = now
         return True
 
-    def fail(self, *, payment_id: uuid.UUID, now: datetime) -> bool:
-        """The payment failed: the top-up ends without money."""
+    def fail(self, *, payment_id: uuid.UUID | None, now: datetime) -> bool:
+        """The payment failed, or the operator refused to make one (``payment_id`` empty): no money comes."""
         return self._close(TopUpStatus.FAILED, payment_id, now)
 
     def expire(self, *, payment_id: uuid.UUID, now: datetime) -> bool:
@@ -133,7 +133,7 @@ class TopUp(Entity[uuid.UUID]):
         # ``is_finite`` first: comparing a signalling NaN raises instead of answering.
         return currency == CURRENCY and amount.is_finite() and amount == self.amount.amount
 
-    def _close(self, target: TopUpStatus, payment_id: uuid.UUID, now: datetime) -> bool:
+    def _close(self, target: TopUpStatus, payment_id: uuid.UUID | None, now: datetime) -> bool:
         # From ``created`` the operator's answer was lost before Tx2: the event names the payment the top-up lacks.
         if self.is_final:
             return False
