@@ -85,6 +85,7 @@ docker compose logs shop-api paymock-api paymock-worker | grep trace-1
 | `webhook attempt recorded` (`status`, `attempt`, `response_code`) | paymock-worker | итог попытки; `delivery_id` равен `correlation_id` | `paymock.webhook_deliveries` |
 | `unhandled error` | любой API | 500; `request_id` — и в теле ответа, и в строке | traceback в строке |
 | `read deadline passed, handler abandoned` | любой API | GET не начал отвечать вовремя — 504 `timeout` | нагрузка на хосте, `docker stats` |
+| `database pool exhausted` | любой API | запрос ждал свободное соединение пула дольше `POSTGRES_POOL_TIMEOUT_S` (5 с) — 503 `overloaded` с `Retry-After: 1` | активность в `pg_stat_activity` (запрос в «Оплата заказа: 503 `busy`»); бюджет соединений — [architecture.md](architecture.md#воркеры-api-и-соединения-postgresql) |
 
 ## Симптомы
 
@@ -189,8 +190,8 @@ SELECT top_up_id, count(*) FROM shop.ledger_entries WHERE top_up_id IS NOT NULL 
 
 Ответ `{code: "busy"}` с `Retry-After: 1`: оплата или зачисление ждали строку счёта (или заказа) дольше `lock_timeout` —
 2 с, `POSTGRES_LOCK_TIMEOUT_MS` — либо PostgreSQL прервал взаимную блокировку. Ничего не записано; тот же запрос можно
-повторить, оплата идемпотентна по заказу. Не путать с 503 `overloaded` (процесс на пределе одновременных запросов):
-различает поле `code`. Кто держит блокировку сейчас:
+повторить, оплата идемпотентна по заказу. Не путать с 503 `overloaded` (воркер на пределе одновременных запросов или
+запрос не дождался соединения пула — тогда в логе `database pool exhausted`): различает поле `code`. Кто держит блокировку сейчас:
 
 ```bash
 docker compose exec -e PGOPTIONS='-c default_transaction_read_only=on' postgres psql -U payrecon -d payrecon -c "
@@ -274,8 +275,9 @@ docker compose up -d --build --wait
 docker compose restart shop-api
 ```
 
-- После `restart shop-api` (и любого пересоздания его контейнера) прежние токены покупателей отвечают 401 `token_invalid`:
-  ключ подписи живёт в памяти процесса, клиент входит заново.
+- `restart shop-api` токены покупателей не обесценивает: ключ подписи общий для всех воркеров и задан окружением
+  (`DEMO_AUTH_SIGNING_SEED`, D-0043). Прежние токены отвечают 401 `token_invalid` только после смены этого ключа —
+  клиент входит заново.
 - После `down -v` следующий `up` заново создаёт схемы и сид миграциями.
 - Второй стенд рядом: свой проект, тег образов и порты. Положите в `.env` рядом с `docker-compose.yml` (compose читает его сам;
   дальше все команды этого документа — на ваши порты):
