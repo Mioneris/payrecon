@@ -163,6 +163,24 @@ services:
       shop-api:
         condition: service_healthy
 
+  # The SPA behind nginx: one origin, /api/shop/ and /api/paymock/ proxied to the APIs (docs/frontend.md).
+  # Published port: PUBLISH_FRONTEND_PORT.
+  frontend:
+    build: frontend
+    image: payrecon-frontend:${IMAGE_TAG:-dev}
+    ports:
+      - "${PUBLISH_FRONTEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      shop-api:
+        condition: service_healthy
+      paymock-api:
+        condition: service_healthy
+
 volumes:
   pgdata:
   natsdata:

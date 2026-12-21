@@ -9,11 +9,18 @@ export type Product = Schemas['ProductOut']
 export type Order = Schemas['OrderOut']
 export type OrderPage = Schemas['OrderPageOut']
 export type Account = Schemas['AccountOut']
+export type LedgerEntry = Schemas['LedgerEntryOut']
+export type LedgerEntryPage = Schemas['LedgerEntryPageOut']
 
 export const OrderStatus = {
   UNPAID: 'unpaid',
   PAID: 'paid',
 } as const satisfies Record<string, Schemas['OrderStatus']>
+
+export const LedgerEntryKind = {
+  ORDER_DEBIT: 'order_debit',
+  TOPUP_CREDIT: 'topup_credit',
+} as const satisfies Record<string, Schemas['LedgerEntryKind']>
 
 export type Page = { limit: number; offset: number }
 
@@ -56,4 +63,9 @@ export function payOrder(token: string, orderId: string): Promise<Order> {
 
 export function getAccount(token: string): Promise<Account> {
   return request<Account>('GET', `${BASE}/account`, { token })
+}
+
+// Newest first; amounts are signed decimal strings ("-80.00" debit, "100.00" credit).
+export function listLedger(token: string, page: Page): Promise<LedgerEntryPage> {
+  return request<LedgerEntryPage>('GET', `${BASE}/account/ledger`, { token, query: page })
 }

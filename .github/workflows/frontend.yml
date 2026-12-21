@@ -1,0 +1,44 @@
+# Frontend gates: lint, type-checked build, no merchant key in the bundle, the image builds. The same commands run
+# locally from frontend/.
+name: frontend
+
+on:
+  push:
+    branches: [main]
+    paths: [frontend/**, .github/workflows/frontend.yml]
+  pull_request:
+    paths: [frontend/**, .github/workflows/frontend.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: frontend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      # No packageManager in package.json, so the npm cache is not automatic: set it and its lock explicitly.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        run: npm ci
+      - name: lint
+        run: npm run lint
+      - name: build
+        run: npm run build
+      # The merchant key lives only in paymock-api's environment; the dev route that uses it is never bundled.
+      - name: no merchant key in bundle
+        run: if grep -r sk_test dist; then exit 1; fi
+      - name: image
+        run: docker build -t payrecon-frontend:ci .

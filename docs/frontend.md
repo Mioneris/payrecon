@@ -1,8 +1,8 @@
 # Фронтенд: SPA покупателя
 
 Одностраничное приложение магазина в `frontend/`: Vite 8, React 19, TypeScript, React Router (declarative mode).
-UI-библиотеки нет, вид — свой CSS. Покупатель входит, покупает товар, оплачивает заказ из баланса и пополняет баланс
-тестовой картой.
+UI-библиотеки нет, вид — свой CSS. Покупатель входит, покупает товар, оплачивает заказ из баланса, смотрит историю счёта и
+пополняет баланс тестовой картой.
 
 ## Страницы
 
@@ -11,6 +11,7 @@ UI-библиотеки нет, вид — свой CSS. Покупатель в
 | `/login` | список demo-покупателей; клик — вход без пароля | `GET /api/shop/v1/demo/customers`, `POST /api/shop/v1/demo/login` |
 | `/catalog` | товары с ценой; «Купить» создаёт заказ и сразу оплачивает его с баланса | `GET /products`, `POST /orders`, `POST /orders/{id}/pay` |
 | `/orders` | заказы страницами по 20 («назад / вперёд», всего); у неоплаченного — «Оплатить» | `GET /orders?limit&offset`, `POST /orders/{id}/pay` |
+| `/history` | остаток «Доступно» и лента движений по счёту страницами по 20, новые сверху: дата, причина, сумма со знаком, остаток после | `GET /api/shop/v1/account`, `GET /account/ledger?limit&offset` |
 | `/top-up` | сумма → платёж у оператора → форма тестовой карты → статус «у оператора» | `POST /dev/paymock/payments` (dev), `POST /api/paymock/v1/payments/{id}/confirm` |
 
 Шапка на всех страницах, кроме входа: имя покупателя, баланс (`GET /api/shop/v1/account`, обновляется после
@@ -32,6 +33,13 @@ UI-библиотеки нет, вид — свой CSS. Покупатель в
 | `409 payment_status_conflict` | Платёж уже завершён: повторное подтверждение отклонено |
 | `422 card_not_supported` | Не тестовая карта •••• last4 — форма остаётся, можно ввести другой номер |
 
+**История.** «Доступно» — `balance` счёта: холдов и резервов в домене нет. Остаток перечитывается при входе на
+страницу, чтобы он и лента были из одного момента. Причина строки — по `kind`: `order_debit` — «Оплата заказа
+№<последние 8 символов id>» со ссылкой на `/orders`, `topup_credit` — «Пополнение» (статус пополнения и пометка
+«восстановлено сверкой» — 5.3). Сумма приходит со знаком (`-80.00` — списание, `100.00` — зачисление) и выводится
+как есть, без арифметики на клиенте. Статусы заказов — на `/orders`, история ссылается туда. Название товара в
+строке не показывается: оно стоило бы запроса заказа на каждую проводку (N+1).
+
 Строка «на балансе» — «подключается в 5.3»: зачисление пополнения в магазине появится с приёмом вебхука (4.1).
 
 ## Запуск в разработке
@@ -39,7 +47,7 @@ UI-библиотеки нет, вид — свой CSS. Покупатель в
 Нужен Node 22 (`frontend/.nvmrc`, `engines.node >=22.22`) и npm.
 
 ```bash
-docker compose up -d --build --wait     # бэкенд: shop на :8000, paymock на :8001
+docker compose up -d --build --wait     # shop на :8000, paymock на :8001, контейнер SPA на :8080
 cd frontend
 npm ci
 npm run dev                             # http://localhost:5173
@@ -57,7 +65,8 @@ CORS на бэкенде выключен, и он не нужен. Цели п�
 У переменных нет префикса `VITE_`, поэтому в клиентский бандл они не попадают.
 
 **Свой стенд дорожки B** (D-0028) — отдельный compose-проект, не мешает dev-compose основного каталога:
-`docker-compose.local.yml` (вне git) задаёт теги `:lane-b` и порты postgres 15491, shop 18491, paymock 18492.
+`docker-compose.local.yml` (вне git) задаёт теги `:lane-b` и порты postgres 15491, shop 18491, paymock 18492,
+frontend 18490.
 
 ```bash
 docker compose -p payrecon-lane-b -f docker-compose.yml -f docker-compose.local.yml up -d --build --wait
@@ -74,6 +83,40 @@ npm run preview   # prod-сборка с тем же прокси API, без de
 
 Тестов фронта нет (D-0006): проверки — сборка, линт и сценарий руками. После сборки ключа магазина в бандле
 быть не должно: `grep -r sk_test frontend/dist` пуст.
+
+## Контейнер
+
+`docker compose up` поднимает сервис `frontend` последним: после того как `shop-api` и `paymock-api` стали healthy.
+`up --wait` ждёт и его healthcheck (`wget` по `/`). SPA открывается на `http://localhost:8080`.
+
+- **Образ** — `frontend/Dockerfile`: stage `node:22-alpine` (`npm ci`, `npm run build`) и раздача
+  `nginxinc/nginx-unprivileged:1.30.5-alpine` от uid 101 на порту 8080. Базы меняются через `--build-arg NODE_IMAGE`,
+  `NGINX_IMAGE`. `frontend/.dockerignore` не пускает в контекст `node_modules`, `dist` и `.env*`; корневой
+  `.dockerignore` не пускает `frontend/` в контекст образов сервисов.
+- **nginx** (`frontend/nginx.conf`) — один origin: `/api/shop/` → `shop-api:8000`, `/api/paymock/` →
+  `paymock-api:8000`, путь уходит как есть (сервисы сами слушают свои префиксы). Цели заданы переменными и
+  резолвятся через DNS Docker (`resolver 127.0.0.11`): nginx стартует без API и переживает пересоздание
+  контейнера API. Со статическим `proxy_pass` он держал бы адрес со старта и отдавал 502. `Authorization`
+  проходит как есть, своего nginx не добавляет.
+- **Маршруты SPA** — `try_files $uri /index.html`: перезагрузка на `/history` или `/orders?offset=20` отдаёт
+  страницу, а не 404. `index.html` — `Cache-Control: no-cache`, `/assets/*` (имена с хешем) — `max-age` год,
+  `immutable`.
+- **Переменные compose**: `PUBLISH_FRONTEND_PORT` (по умолчанию 8080) — опубликованный порт, `IMAGE_TAG` — тег образа
+  `payrecon-frontend`, как у сервисов. Параллельный стенд задаёт свой `PUBLISH_FRONTEND_PORT`, иначе займёт 8080.
+- **Пополнение в контейнере.** Это prod-сборка: dev-маршрута `/dev/paymock/payments` нет ни в бандле, ни в nginx.
+  На `/top-up` виден шаг «1. Сумма» с выключенной кнопкой «Создать платёж — подключается в 5.3», шагов «Карта» и
+  «Статус» нет. Ключ магазина живёт только в окружении `paymock-api`, в образе его нет:
+  `docker compose exec frontend grep -r sk_test /usr/share/nginx/html` пуст. Сквозной путь картой — в `npm run dev`.
+- Ручки `paymock` открыты на порту фронта целиком. Поверхность та же, что у опубликованного `paymock-api`: ручки
+  мерчанта требуют ключ.
+
+## CI
+
+`.github/workflows/frontend.yml` запускается на push в `main`, на pull request и вручную, если менялись `frontend/**`
+или сам workflow. Шаги: `npm ci`, `npm run lint`, `npm run build`, проверка «ключа магазина в `dist` нет»
+(`grep -r sk_test dist` падает при находке), `docker build` образа без пуша. Node — из `frontend/.nvmrc`. Кэш npm
+задан явно (`cache: npm`, `cache-dependency-path: frontend/package-lock.json`): в `package.json` нет
+`packageManager`, и автокэш `setup-node` не включается. Локально — те же команды из `frontend/`.
 
 ## Типы API
 
@@ -135,4 +178,5 @@ Demo-JWT хранится в `sessionStorage` как `{token, expiresAt, custome
   контракта.
 - **Служебный покупатель `Fuzz`** из сида виден на экране входа: его отдаёт `GET /demo/customers`. Фронт его не прячет:
   фильтр по имени был бы magic string.
-- **Раздача.** Пока только dev-сервер и `vite preview`. Контейнер с nginx и CI фронта — подфаза 5.2.
+- **Проводки в истории вживую — с 4.1** (D-0029). Без зачислений лента demo-счетов пуста. Строки `order_debit` и
+  `topup_credit` — ветки интерфейса по контракту `LedgerEntryOut`; вживую они появятся вместе с успешной оплатой.
