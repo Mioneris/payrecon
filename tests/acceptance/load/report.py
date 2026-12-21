@@ -102,8 +102,16 @@ def _ms(value: float | None) -> str:
     return "-" if value is None else f"{value:.0f}"
 
 
-def verdict(outcome: Outcome, p95_budget_ms: float | None) -> list[str]:
-    """The reasons the level fails; empty — it passes."""
+def abandoned_of(outcome: Outcome) -> Counter[str]:
+    return Counter(o.endpoint for o in outcome.level.operations if o.result == ABANDONED)
+
+
+def verdict(outcome: Outcome, p95_budget_ms: float | None, *, stress: bool) -> list[str]:
+    """The reasons the level fails; empty — it passes.
+
+    A stress level (past the capacity, D-0045) does not fail for operations the client abandoned after 30 s of 503:
+    they go to the report with their cause. 5xx other than 503, money and the recovery are gated as on any level.
+    """
     level = outcome.level
     reasons: list[str] = []
     unexpected = Counter(s.outcome for s in level.samples if s.outcome.startswith(UNEXPECTED))
@@ -114,8 +122,8 @@ def verdict(outcome: Outcome, p95_budget_ms: float | None) -> list[str]:
     )
     if server_errors:
         reasons.append(f"5xx other than 503: {dict(server_errors)}")
-    abandoned = Counter(o.endpoint for o in level.operations if o.result == ABANDONED)
-    if abandoned:
+    abandoned = abandoned_of(outcome)
+    if abandoned and not stress:
         reasons.append(f"operations abandoned after 30 s of 503: {dict(abandoned)}")
     drain = outcome.drain
     if drain.not_credited:
@@ -131,7 +139,9 @@ def verdict(outcome: Outcome, p95_budget_ms: float | None) -> list[str]:
     return reasons
 
 
-def render_level(outcome: Outcome, p95_budget_ms: float | None, header: list[str]) -> tuple[str, Summary]:
+def render_level(
+    outcome: Outcome, p95_budget_ms: float | None, header: list[str], *, stress: bool
+) -> tuple[str, Summary]:
     """The level's report text and its line of the summary."""
     level = outcome.level
     rows = [_row(name, level, endpoint=name) for name in ENDPOINTS]
@@ -171,11 +181,23 @@ def render_level(outcome: Outcome, p95_budget_ms: float | None, header: list[str
         + ("hold" if not outcome.violations else f"{len(outcome.violations)} broken")
     )
     lines.extend(f"  - {violation}" for violation in outcome.violations[:20])
-    reasons = verdict(outcome, p95_budget_ms)
+    reasons = verdict(outcome, p95_budget_ms, stress=stress)
     budget = f"p95 <= {p95_budget_ms:.0f} ms" if p95_budget_ms is not None else "p95 reported, not gated"
-    lines.append(
-        "gate: 0 unexpected, 0 5xx other than 503, 0 abandoned, every paid top-up credited, I1-I3, recovered, " + budget
-    )
+    if stress:
+        abandoned = abandoned_of(outcome)
+        lines.append(
+            f"abandoned after 30 s of 503 (reported, not gated on a stress level, D-0045): {dict(abandoned) or 0} — "
+            "past the capacity; the operator's feed takes one writer at a time (D-0017), ~19 confirms a second"
+        )
+        lines.append(
+            "gate (stress level, D-0045): 0 unexpected, 0 5xx other than 503, every paid top-up credited, I1-I3, "
+            "recovered; " + budget
+        )
+    else:
+        lines.append(
+            "gate: 0 unexpected, 0 5xx other than 503, 0 abandoned, every paid top-up credited, I1-I3, recovered, "
+            + budget
+        )
     lines.append("verdict: PASS" if not reasons else "verdict: FAIL")
     lines.extend(f"  - {reason}" for reason in reasons)
     total = rows[len(ENDPOINTS)]

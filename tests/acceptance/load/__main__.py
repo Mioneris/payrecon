@@ -60,6 +60,12 @@ def _args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=30, help="seconds of each burst (default 30)")
     parser.add_argument("--hot", type=int, default=None, help="users on the hot account (default max(2, level // 5))")
     parser.add_argument("--p95-ms", type=float, default=500, help="budget of p95 on the first level (default 500)")
+    parser.add_argument(
+        "--stress-from",
+        type=int,
+        default=1000,
+        help="levels from this many users are stress levels: abandoned operations reported, not gated (D-0045)",
+    )
     args = parser.parse_args(argv)
     if args.duration <= 0:
         parser.error("duration is positive")
@@ -125,7 +131,8 @@ async def ladder(args: argparse.Namespace) -> bool:
                 "loop per user: POST /top-ups 100.00 -> confirm by card -> POST /orders 80.00 -> pay -> GET /account",
                 "503 busy / overloaded / operator_unavailable repeated after Retry-After, 30 s per operation",
             ]
-            text, summary = render_level(outcome, args.p95_ms if index == 0 else None, header)
+            budget = args.p95_ms if index == 0 else None
+            text, summary = render_level(outcome, budget, header, stress=users >= args.stress_from)
             sys.stdout.write(text + "\n")
             sys.stdout.flush()
             summaries.append(summary)
