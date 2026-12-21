@@ -20,7 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       # Python comes from setup-uv; Node for pyright is the locked nodejs-wheel-binaries wheel.
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv publishes no floating major tag since v8: pinned to the release commit, as its README does.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.10.8"  # same uv as the image (Dockerfile)
           python-version: "3.14"
