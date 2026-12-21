@@ -22,7 +22,8 @@ WORKDIR /src
 COPY pyproject.toml uv.lock ./
 COPY packages/kit/pyproject.toml packages/kit/
 # One line per service: a service missing here installs without its dependencies.
-# __SERVICE_MANIFESTS__  e.g. COPY services/<svc>/pyproject.toml services/<svc>/
+COPY services/shop/pyproject.toml services/shop/
+COPY services/paymock/pyproject.toml services/paymock/
 RUN test -n "$SERVICE" || { echo "build with --build-arg SERVICE=<svc>"; exit 1; } \
  && uv sync --frozen --no-dev --package "$SERVICE" --no-install-workspace
 COPY packages/kit/ packages/kit/

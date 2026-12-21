@@ -1,0 +1,37 @@
+# Code gates: lint, format, strict types, import contracts. The same four commands run locally.
+name: gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Python comes from setup-uv; Node for pyright is the locked nodejs-wheel-binaries wheel.
+      - uses: astral-sh/setup-uv@v10
+        with:
+          version: "0.10.8"  # same uv as the image (Dockerfile)
+          python-version: "3.14"
+          enable-cache: true
+      - name: Install
+        run: uv sync --frozen --all-packages
+      - name: ruff check
+        run: uv run ruff check --no-fix .
+      - name: ruff format
+        run: uv run ruff format --check .
+      - name: pyright
+        run: uv run pyright -p pyproject.toml
+      - name: import contracts
+        run: uv run lint-imports

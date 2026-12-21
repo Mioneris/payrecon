@@ -1,0 +1,10 @@
+.git
+.venv
+.claude
+**/__pycache__
+.ruff_cache
+.pytest_cache
+.import_linter_cache
+.env
+.env.*
+docs
