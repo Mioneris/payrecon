@@ -27,7 +27,8 @@ class DemoAuthSettings(BaseSettings):
     refuses to start without one. The rest has defaults.
     """
 
-    model_config = SettingsConfigDict(env_prefix="DEMO_AUTH_", extra="ignore")
+    # A refused value is not echoed: the error would print the secret to the log.
+    model_config = SettingsConfigDict(env_prefix="DEMO_AUTH_", extra="ignore", hide_input_in_errors=True)
 
     signing_seed: SecretStr
     issuer: str = "payrecon-shop"
