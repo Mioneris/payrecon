@@ -223,8 +223,8 @@ class TopUpOut(BaseModel):
 class TopUpCreatedOut(TopUpOut):
     """The answer to creating a top-up: the operator's payment and the secret the browser confirms it with.
 
-    Only here: the secret is not stored and no other answer carries it (D-0031). Both are null when the top-up holds
-    no payment to confirm.
+    Only here: the secret is not stored and no other answer carries it (D-0031). ``payment_id`` is null when the
+    operator refused to make a payment; ``client_secret`` is null then and once the top-up has ended.
     """
 
     payment_id: uuid.UUID | None

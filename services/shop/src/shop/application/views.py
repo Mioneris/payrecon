@@ -126,8 +126,9 @@ class TopUpView:
 class TopUpCreatedView:
     """The answer to creating a top-up: the payment to confirm in the browser and whether this was a repeat.
 
-    ``payment_id`` and ``client_secret`` are empty when the top-up holds no live payment (it ended, or the operator
-    refused to make one); the secret is the operator's, asked again on a repeat, never stored (D-0031).
+    ``payment_id`` is the operator's payment the top-up holds, empty when the operator refused to make one.
+    ``client_secret`` is empty as well once the top-up has ended: nothing is left to confirm. The secret is the
+    operator's, asked again on a repeat, never stored (D-0031).
     """
 
     top_up: TopUpView
