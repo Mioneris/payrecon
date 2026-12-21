@@ -17,6 +17,10 @@ export function Layout() {
             <NavLink to="/orders">Заказы</NavLink>
             <NavLink to="/history">История</NavLink>
             <NavLink to="/top-up">Пополнение</NavLink>
+            {/* A second tab: the customer's page keeps its state while the operator works the panels. */}
+            <a href="/panel/reconciliation" target="_blank" rel="noopener">
+              Панели ↗
+            </a>
           </nav>
           <div className="who">
             <span className="who__name">{session.customer.name}</span>

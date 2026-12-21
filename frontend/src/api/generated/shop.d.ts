@@ -144,6 +144,136 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/shop/v1/top-ups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Top Ups
+         * @description The customer's own top-ups, newest first.
+         */
+        get: operations["list_top_ups_api_shop_v1_top_ups_get"];
+        put?: never;
+        /**
+         * Create Top Up
+         * @description Start a top-up once per ``Idempotency-Key``: a repeat with the same sum answers the same top-up and payment.
+         *
+         *     The browser confirms the payment at the operator with ``payment_id`` and ``client_secret``; the balance grows
+         *     when the operator's webhook reports it paid. ``operator_unavailable`` (503) is safe to repeat with the same key.
+         */
+        post: operations["create_top_up_api_shop_v1_top_ups_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shop/v1/top-ups/{top_up_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Top Up */
+        get: operations["get_top_up_api_shop_v1_top_ups__top_up_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shop/v1/webhooks/operator": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Receive Operator Webhook
+         * @description Take one event of the operator.
+         *
+         *     200 with the outcome whenever the signature holds — ``applied``, ``duplicate``, ``late`` or ``rejected``: the
+         *     operator must not send it again. 400 ``webhook_signature_invalid`` when it does not.
+         */
+        post: operations["receive_operator_webhook_api_shop_v1_webhooks_operator_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shop/v1/reconciliation/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Runs
+         * @description Every run, newest first.
+         */
+        get: operations["list_runs_api_shop_v1_reconciliation_runs_get"];
+        put?: never;
+        /**
+         * Start Run
+         * @description Reconcile now: read the operator's feed from the cursor to its end and settle what the webhook missed.
+         *
+         *     Answers the run's end, ``succeeded`` or ``failed``; ``reconciliation_in_progress`` (409) names the live run.
+         */
+        post: operations["start_run_api_shop_v1_reconciliation_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shop/v1/reconciliation/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_shop_v1_reconciliation_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shop/v1/reconciliation/runs/{run_id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Items
+         * @description What the run did with each event it read, in the order it did it; ``action=recovered`` — what it recovered.
+         */
+        get: operations["list_items_api_shop_v1_reconciliation_runs__run_id__items_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -169,6 +299,12 @@ export interface components {
             /** Balance */
             balance: string;
         };
+        /**
+         * CreditedVia
+         * @description Which channel credited the top-up: both run one path of code (I4), only this mark tells them apart.
+         * @enum {string}
+         */
+        CreditedVia: "webhook" | "reconciliation";
         /** CustomerOut */
         CustomerOut: {
             /**
@@ -328,6 +464,206 @@ export interface components {
             /** Offset */
             offset: number;
         };
+        /**
+         * ReconciliationAction
+         * @description What the run did with one event of the feed.
+         * @enum {string}
+         */
+        ReconciliationAction: "recovered" | "marked_failed" | "marked_expired" | "already_applied" | "unknown_payment";
+        /**
+         * ReconciliationFailure
+         * @description Why a run ended ``failed``: the cursor stays, the next run reads the same stretch again (I2).
+         * @enum {string}
+         */
+        ReconciliationFailure: "operator_unavailable" | "operator_rejected" | "feed_behind_cursor" | "event_failed";
+        /**
+         * ReconciliationItemOut
+         * @description What a run did with one event; ``top_up_id`` is null for an unknown payment, ``amount`` is the event's sum.
+         */
+        ReconciliationItemOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Event Id
+             * Format: uuid
+             */
+            event_id: string;
+            /** Event Type */
+            event_type: string;
+            /**
+             * Operator Payment Id
+             * Format: uuid
+             */
+            operator_payment_id: string;
+            /** Top Up Id */
+            top_up_id: string | null;
+            /** Amount */
+            amount: string;
+            action: components["schemas"]["ReconciliationAction"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ReconciliationItemPageOut */
+        ReconciliationItemPageOut: {
+            /** Items */
+            items: components["schemas"]["ReconciliationItemOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * ReconciliationRunOut
+         * @description A run of the reconciliation: ``cursor_to`` is set by a succeeded run, ``failure`` by a failed one.
+         */
+        ReconciliationRunOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            trigger: components["schemas"]["ReconciliationTrigger"];
+            status: components["schemas"]["ReconciliationStatus"];
+            failure: components["schemas"]["ReconciliationFailure"] | null;
+            /** Cursor From */
+            cursor_from: number;
+            /** Cursor To */
+            cursor_to: number | null;
+            /** Fetched */
+            fetched: number;
+            /** Recovered */
+            recovered: number;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Finished At */
+            finished_at: string | null;
+        };
+        /** ReconciliationRunPageOut */
+        ReconciliationRunPageOut: {
+            /** Items */
+            items: components["schemas"]["ReconciliationRunOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * ReconciliationStatus
+         * @enum {string}
+         */
+        ReconciliationStatus: "running" | "succeeded" | "failed" | "abandoned";
+        /**
+         * ReconciliationTrigger
+         * @enum {string}
+         */
+        ReconciliationTrigger: "schedule" | "manual";
+        /**
+         * TopUpCreatedOut
+         * @description The answer to creating a top-up: the operator's payment and the secret the browser confirms it with.
+         *
+         *     Only here: the secret is not stored and no other answer carries it (D-0031). ``payment_id`` is null when the
+         *     operator refused to make a payment; ``client_secret`` is null then and once the top-up has ended.
+         */
+        TopUpCreatedOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Amount */
+            amount: string;
+            /** Currency */
+            currency: string;
+            status: components["schemas"]["TopUpStatus"];
+            credited_via: components["schemas"]["CreditedVia"] | null;
+            /** Credited At */
+            credited_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Payment Id */
+            payment_id: string | null;
+            /** Client Secret */
+            client_secret: string | null;
+        };
+        /** TopUpIn */
+        TopUpIn: {
+            /**
+             * Amount
+             * @example 25.50
+             */
+            amount: string;
+        };
+        /**
+         * TopUpOut
+         * @description A top-up as its owner sees it: the shop's status, nothing of the operator's payment.
+         */
+        TopUpOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Amount */
+            amount: string;
+            /** Currency */
+            currency: string;
+            status: components["schemas"]["TopUpStatus"];
+            credited_via: components["schemas"]["CreditedVia"] | null;
+            /** Credited At */
+            credited_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** TopUpPageOut */
+        TopUpPageOut: {
+            /** Items */
+            items: components["schemas"]["TopUpOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * TopUpStatus
+         * @enum {string}
+         */
+        TopUpStatus: "created" | "pending" | "succeeded" | "failed" | "expired";
+        /** WebhookAckOut */
+        WebhookAckOut: {
+            outcome: components["schemas"]["WebhookOutcome"];
+        };
+        /**
+         * WebhookOutcome
+         * @description What one request of the operator's webhook came to; every outcome but a bad signature answers 200.
+         * @enum {string}
+         */
+        WebhookOutcome: "applied" | "duplicate" | "late" | "rejected";
     };
     responses: never;
     parameters: never;
@@ -766,6 +1102,459 @@ export interface operations {
             };
             /** @description Коды: unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_top_ups_api_shop_v1_top_ups_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpPageOut"];
+                };
+            };
+            /** @description Коды: token_expired, token_invalid, token_missing, user_revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_top_up_api_shop_v1_top_ups_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TopUpIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpCreatedOut"];
+                };
+            };
+            /** @description Коды: token_expired, token_invalid, token_missing, user_revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: idempotency_key_reused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: top_up_amount_out_of_range, validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: busy, operator_unavailable, unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_top_up_api_shop_v1_top_ups__top_up_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                top_up_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopUpOut"];
+                };
+            };
+            /** @description Коды: token_expired, token_invalid, token_missing, user_revoked */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: top_up_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    receive_operator_webhook_api_shop_v1_webhooks_operator_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Paymock-Signature"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** Format: uuid */
+                    id: string;
+                    /**
+                     * @example payment.succeeded
+                     * @example payment.failed
+                     * @example payment.expired
+                     */
+                    type: string;
+                    seq: number;
+                    /** Format: date-time */
+                    created_at: string;
+                    data: {
+                        object: {
+                            /** Format: uuid */
+                            id: string;
+                            merchant_reference: string;
+                            /** @example 25.50 */
+                            amount: string;
+                            currency: string;
+                            status: string;
+                            card_last4?: string | null;
+                            failure_code?: string | null;
+                            /** Format: date-time */
+                            expires_at?: string;
+                            /** Format: date-time */
+                            created_at?: string;
+                            /** Format: date-time */
+                            updated_at?: string;
+                        };
+                    };
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebhookAckOut"];
+                };
+            };
+            /** @description Коды: webhook_signature_invalid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_runs_api_shop_v1_reconciliation_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconciliationRunPageOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    start_run_api_shop_v1_reconciliation_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconciliationRunOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: reconciliation_in_progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: busy */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    get_run_api_shop_v1_reconciliation_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconciliationRunOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: reconciliation_run_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_items_api_shop_v1_reconciliation_runs__run_id__items_get: {
+        parameters: {
+            query?: {
+                action?: components["schemas"]["ReconciliationAction"] | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconciliationItemPageOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: reconciliation_run_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

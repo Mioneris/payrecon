@@ -81,6 +81,92 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/paymock/v1/events/{event_id}/redeliver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Redeliver Event
+         * @description One more delivery of the event, past the fault rules: due now, with the usual retries. Each call adds one.
+         */
+        post: operations["redeliver_event_api_paymock_v1_events__event_id__redeliver_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/paymock/v1/fault-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Fault Rules
+         * @description Live rules, newest first; spent ones stay with ``remaining`` 0.
+         */
+        get: operations["list_fault_rules_api_paymock_v1_fault_rules_get"];
+        put?: never;
+        /**
+         * Create Fault Rule
+         * @description Order a failure of webhook delivery: ``deliver`` as usual, ``drop`` without attempts, ``delay`` by ``delay_s``.
+         *
+         *     The most specific matching rule applies (a payment above a type), then the oldest; it spends one of ``remaining``.
+         */
+        post: operations["create_fault_rule_api_paymock_v1_fault_rules_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/paymock/v1/fault-rules/{rule_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Delete Fault Rule
+         * @description Take a rule off: it no longer applies. A deleted or unknown rule is ``fault_rule_not_found``.
+         */
+        delete: operations["delete_fault_rule_api_paymock_v1_fault_rules__rule_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/paymock/v1/webhook-deliveries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Deliveries
+         * @description Deliveries with their events, newest first; ``payment_id`` keeps those of one payment.
+         */
+        get: operations["list_deliveries_api_paymock_v1_webhook_deliveries_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -120,6 +206,81 @@ export interface components {
             /** Merchant Reference */
             merchant_reference: string;
         };
+        /**
+         * DeliveryFailure
+         * @enum {string}
+         */
+        DeliveryFailure: "timeout" | "connection_error" | "http_status";
+        /**
+         * DeliveryOut
+         * @description One delivery of one event.
+         *
+         *     ``attempt`` — attempts made of ``max_attempts``; ``response_code`` and ``last_failure`` describe the last one;
+         *     ``next_attempt_at`` is set while it is ``scheduled``.
+         */
+        DeliveryOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Event Id
+             * Format: uuid
+             */
+            event_id: string;
+            event_type: components["schemas"]["EventType"];
+            /**
+             * Payment Id
+             * Format: uuid
+             */
+            payment_id: string;
+            trigger: components["schemas"]["DeliveryTrigger"];
+            status: components["schemas"]["DeliveryStatus"];
+            /** Attempt */
+            attempt: number;
+            /** Max Attempts */
+            max_attempts: number;
+            /** Response Code */
+            response_code: number | null;
+            last_failure: components["schemas"]["DeliveryFailure"] | null;
+            fault: components["schemas"]["FaultMode"] | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Delivered At */
+            delivered_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** DeliveryPageOut */
+        DeliveryPageOut: {
+            /** Items */
+            items: components["schemas"]["DeliveryOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * DeliveryStatus
+         * @enum {string}
+         */
+        DeliveryStatus: "scheduled" | "delivered" | "failed" | "dropped";
+        /**
+         * DeliveryTrigger
+         * @enum {string}
+         */
+        DeliveryTrigger: "auto" | "manual";
         /** ErrorBody */
         ErrorBody: {
             /**
@@ -182,6 +343,63 @@ export interface components {
          * @enum {string}
          */
         FailureCode: "card_declined" | "insufficient_funds";
+        /**
+         * FaultMode
+         * @enum {string}
+         */
+        FaultMode: "deliver" | "drop" | "delay";
+        /**
+         * FaultRuleIn
+         * @description A rule of the panel.
+         *
+         *     Bounds are the schema's; which mode takes ``delay_s`` is the domain's rule (``fault_rule_invalid``), so the
+         *     client learns the rule, not a schema error.
+         */
+        FaultRuleIn: {
+            mode: components["schemas"]["FaultMode"];
+            /** Delay S */
+            delay_s?: number | null;
+            /** Remaining */
+            remaining?: number | null;
+            event_type?: components["schemas"]["EventType"] | null;
+            /** Payment Id */
+            payment_id?: string | null;
+        };
+        /**
+         * FaultRuleOut
+         * @description ``remaining`` null — unlimited; 0 — spent, kept for history.
+         */
+        FaultRuleOut: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            mode: components["schemas"]["FaultMode"];
+            /** Delay S */
+            delay_s: number | null;
+            /** Remaining */
+            remaining: number | null;
+            event_type: components["schemas"]["EventType"] | null;
+            /** Payment Id */
+            payment_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** FaultRulePageOut */
+        FaultRulePageOut: {
+            /** Items */
+            items: components["schemas"]["FaultRuleOut"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
         /**
          * PaymentObjectOut
          * @description The payment as an event carries it: everything the merchant sees but the client secret.
@@ -480,6 +698,236 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EventPageOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    redeliver_event_api_paymock_v1_events__event_id__redeliver_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: event_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_fault_rules_api_paymock_v1_fault_rules_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaultRulePageOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    create_fault_rule_api_paymock_v1_fault_rules_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FaultRuleIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FaultRuleOut"];
+                };
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: payment_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: fault_rule_invalid, validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete_fault_rule_api_paymock_v1_fault_rules__rule_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                rule_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Коды: api_key_invalid, api_key_missing */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: fault_rule_not_found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Коды: validation_failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    list_deliveries_api_paymock_v1_webhook_deliveries_get: {
+        parameters: {
+            query?: {
+                payment_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeliveryPageOut"];
                 };
             };
             /** @description Коды: api_key_invalid, api_key_missing */
