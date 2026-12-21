@@ -7,9 +7,8 @@ import time
 import uuid
 
 import httpx
+from flows import DECLINE_CARD, SUCCESS_CARD, confirm
 
-SUCCESS_CARD = "4242424242424242"
-DECLINE_CARD = "4000000000000002"
 # The short-TTL operator runs with PAYMOCK_PAYMENT_TTL_S=2 (D-0022); anything longer means the wrong service.
 SHORT_TTL_MAX_S = 10
 
@@ -25,10 +24,7 @@ def _created(client: httpx.Client, headers: dict[str, str]) -> dict:
 
 
 def _confirm(paymock: httpx.Client, payment: dict, number: str) -> httpx.Response:
-    card = {"number": number, "exp_month": 12, "exp_year": dt.datetime.now(dt.UTC).year + 1, "cvc": "123"}
-    return paymock.post(
-        f"/v1/payments/{payment['id']}/confirm", json={"client_secret": payment["client_secret"], "card": card}
-    )
+    return confirm(paymock, payment["id"], payment["client_secret"], number)
 
 
 def test_payment_confirmed_with_test_card_succeeds(paymock: httpx.Client, merchant_headers: dict[str, str]) -> None:
