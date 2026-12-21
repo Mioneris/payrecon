@@ -7,8 +7,16 @@ from dishka.integrations.fastapi import FastapiProvider
 
 from kit.errors import AppError
 from kit.ioc import DatabaseProvider, HttpPrincipalProvider, InboxProvider, RuntimeProvider
-from shop.bootstrap.providers import DemoAuthProvider, HttpUseCasesProvider, OperatorProvider, PersistenceProvider
-from shop.bootstrap.settings import ApiSettings, Settings
+from shop.bootstrap.providers import (
+    DemoAuthProvider,
+    HttpPanelProvider,
+    HttpUseCasesProvider,
+    OperatorProvider,
+    PersistenceProvider,
+    SettlementProvider,
+    WorkerProvider,
+)
+from shop.bootstrap.settings import ApiSettings, Settings, WorkerSettings
 from shop.infrastructure.persistence.models import INBOX
 
 SERVICE = "shop"
@@ -37,6 +45,18 @@ def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
         OperatorProvider(api.operator, SERVICE, api.operator_webhook),
         InboxProvider(INBOX),
         HttpPrincipalProvider(),
+        HttpPanelProvider(api.panel),
         FastapiProvider(),
+        SettlementProvider(api.reconciliation),
         HttpUseCasesProvider(),
+    )
+
+
+def worker_container(settings: Settings, worker: WorkerSettings) -> AsyncContainer:
+    # No secret of the operator's webhook: the worker reads the feed, it never takes a webhook.
+    return make_async_container(
+        *_common(settings, "worker"),
+        OperatorProvider(worker.operator, SERVICE, None),
+        SettlementProvider(worker.reconciliation),
+        WorkerProvider(worker.inbox),
     )
