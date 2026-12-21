@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# Env
+.env
+.env.*
+!.env.example
+
+# Secrets
+*.pem
+*.p8
+*.key
+firebase-credentials.json
+firebase-service-account.json
+
+# Tooling caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.hypothesis/
+.import_linter_cache/
+*pyrightconfig.json
+.ropeproject
+
+# Tests coverage
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Logs
+*.log
+logs/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# --- Local-only: НЕ пушится в git (staging/prod получают только код) ---
+# Тестовая система центра ~/.claude/testing: набор, стенд, цели make
+/qa/
+/GNUmakefile
+# Локальные мета/dev-артефакты
+.claude/
+CLAUDE.md
+AGENTS.md
+docker-compose.local.yml

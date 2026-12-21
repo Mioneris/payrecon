@@ -1,0 +1,27 @@
+[project]
+name = "kit"
+version = "0.1.0"
+description = "Shared infrastructure for payrecon services: persistence, events, auth, errors, scheduling."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "alembic>=1.20,<2",
+    "asyncpg>=0.31,<1",
+    "dishka>=1.10,<2",
+    "dishka-faststream>=0.7,<0.8",
+    "fastapi>=0.142,<1",
+    "faststream[nats]>=0.7.7,<0.8",
+    "nats-py>=2.16,<3",
+    "pydantic>=2.13,<3",
+    "pydantic-settings>=2.15,<3",
+    "pyjwt[crypto]>=2.15,<3",
+    "redis>=8.1,<9",
+    # Owner decision: stay on 2.0 line; 2.1 is not adopted yet.
+    "sqlalchemy[asyncio]>=2.0.54,<2.1",
+    "taskiq>=0.13,<0.14",
+    "taskiq-nats>=0.7,<0.8",
+    "uvicorn[standard]>=0.54,<1",
+]
+
+[build-system]
+requires = ["uv_build>=0.12,<0.13"]
+build-backend = "uv_build"

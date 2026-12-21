@@ -1,0 +1,99 @@
+# Virtual workspace root: no package of its own, only members, dev tooling and shared tool configs.
+[tool.uv.workspace]
+members = ["packages/*", "services/*"]
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.168,<7",
+    "httpx2>=2.13,<3",
+    "import-linter>=2.15,<3",
+    # Node for pyright comes as a locked PyPI wheel: without it pyright-python fetches "latest" Node at run time
+    # (nodeenv 1.11 crashes on a pre-release at the head of nodejs.org/index.json).
+    "pyright[nodejs]>=1.1.414,<1.2",
+    "nodejs-wheel-binaries>=24.19,<25",  # Node 24 LTS for pyright, major pinned explicitly
+    "ruff>=0.16,<0.17",
+]
+
+# ---------------------------------------------------------------- ruff
+[tool.ruff]
+target-version = "py314"
+line-length = 120
+src = ["packages/*/src", "services/*/src"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "D1",      # docstrings are written where they explain intent, not on every public symbol
+    "COM812",  # conflicts with the formatter
+    "ISC001",  # conflicts with the formatter
+    "TC",      # dishka, pydantic and FastAPI resolve annotations at runtime
+    "CPY",     # no copyright headers
+    "RUF001",  # user-facing messages are Russian; Cyrillic is intended
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["S101", "PLR2004", "ANN", "D"]
+"qa/**" = ["S101", "PLR2004", "ANN", "D", "INP001"]
+"**/migrations/**" = ["D", "INP001"]
+
+# ---------------------------------------------------------------- pyright
+[tool.pyright]
+typeCheckingMode = "strict"
+pythonVersion = "3.14"
+include = ["packages", "services"]
+exclude = ["**/__pycache__", "**/.venv"]
+
+# ---------------------------------------------------------------- import-linter
+# Layer direction per service: domain <- application <- infrastructure | presentation <- bootstrap.
+# Infrastructure and presentation are independent siblings: a router never touches the ORM directly.
+# Every new service is added to root_packages, containers, modules, source_modules and the kit's forbidden_modules
+# (canon/core/architecture.md, new service checklist). "__SVC__" is replaced by the first service; lint-imports is not run before it.
+[tool.importlinter]
+root_packages = ["kit", "__SVC__"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Service layers"
+type = "layers"
+containers = ["__SVC__"]
+layers = [
+    "bootstrap",
+    "presentation | infrastructure",
+    "application",
+    "domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Services are independent of each other"
+type = "independence"
+modules = ["__SVC__"]
+
+[[tool.importlinter.contracts]]
+name = "Kit never imports a service"
+type = "forbidden"
+source_modules = ["kit"]
+forbidden_modules = ["__SVC__"]
+
+[[tool.importlinter.contracts]]
+name = "Domain is pure: only kit.domain, kit.errors and kit.ids"
+type = "forbidden"
+# The domain knows no storage, bus, transport or DI. kit.* forbids every kit module, a new one included, without
+# a hand-kept list (one such list missed kit.heartbeat). The shared core comes back through ignore_imports, per
+# service for the package and its submodules (** does not match the package itself). The core is a source too:
+# an ignored import hides the chain behind it, so kit.domain -> kit.db would reach the domain unseen; the core
+# modules therefore import no other kit module.
+source_modules = ["__SVC__.domain", "kit.domain", "kit.errors", "kit.ids"]
+forbidden_modules = [
+    "kit.*",
+    "sqlalchemy", "fastapi", "starlette", "pydantic", "faststream", "nats", "redis", "taskiq", "dishka",
+]
+ignore_imports = [
+    "__SVC__.domain -> kit.domain", "__SVC__.domain -> kit.errors", "__SVC__.domain -> kit.ids",
+    "__SVC__.domain.** -> kit.domain", "__SVC__.domain.** -> kit.errors", "__SVC__.domain.** -> kit.ids",
+]
+unmatched_ignore_imports_alerting = "none"  # not every domain imports all three core modules
