@@ -87,7 +87,7 @@ class UnavailableError(AppError):
 
 
 class BusyError(UnavailableError):
-    """Another transaction holds the rows this one needs: past the store's lock limit, or in a deadlock the store broke.
+    """Another transaction holds the rows this one needs: past the store's lock or statement limit, or in a deadlock.
 
     Nothing was saved; the same request may succeed once the other transaction ends.
     """
