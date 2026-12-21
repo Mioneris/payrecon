@@ -1,4 +1,6 @@
-"""Write side: catalog products, orders, accounts and their ledger, top-ups, the journal of the operator's webhook.
+"""Write side: catalog, orders, accounts and their ledger, top-ups, the webhook's journal, the reconciliation.
+
+The reconciliation keeps its runs, their items and the cursor in the operator's feed.
 
 Locking reads take ``FOR NO KEY UPDATE``: it shuts out other changers of the row, but not inserts whose foreign key
 names it (their key check takes ``KEY SHARE``) — ids never change, so nothing such rows rely on can move under them.
@@ -7,17 +9,20 @@ otherwise come back with the columns of that earlier read, not the ones the lock
 """
 
 import uuid
+from datetime import datetime
+from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
-from shop.application.ports import WebhookJournalEntry
+from shop.application.ports import ReconciliationItemEntry, WebhookJournalEntry
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
 from shop.domain.order import Order
 from shop.domain.product import Product
+from shop.domain.reconciliation import ReconciliationRun, ReconciliationStatus
 from shop.domain.top_up import TopUp
 from shop.infrastructure.persistence.mapper import (
     account_to_domain,
@@ -25,10 +30,14 @@ from shop.infrastructure.persistence.mapper import (
     order_to_domain,
     order_to_model,
     product_to_domain,
+    reconciliation_item_to_model,
+    reconciliation_run_to_domain,
+    reconciliation_run_to_model,
     top_up_row,
     top_up_to_domain,
     update_account_model,
     update_order_model,
+    update_reconciliation_run_model,
     update_top_up_model,
     webhook_event_to_model,
 )
@@ -37,6 +46,8 @@ from shop.infrastructure.persistence.models import (
     LedgerEntryModel,
     OrderModel,
     ProductModel,
+    ReconciliationCursorModel,
+    ReconciliationRunModel,
     TopUpModel,
 )
 from shop.infrastructure.persistence.visibility import visible
@@ -190,3 +201,90 @@ class SqlWebhookJournal:
 
     async def add(self, entry: WebhookJournalEntry) -> None:
         self._session.add(webhook_event_to_model(entry))
+
+
+class SqlReconciliationRunRepository:
+    """One per unit of work. ``save`` writes onto the row ``get``, ``get_running`` or ``add`` holds."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._loaded: dict[uuid.UUID, ReconciliationRunModel] = {}
+
+    async def add(self, run: ReconciliationRun) -> None:
+        model = reconciliation_run_to_model(run)
+        self._session.add(model)
+        self._loaded[run.id] = model
+
+    async def get(self, run_id: uuid.UUID, *, for_update: bool = False) -> ReconciliationRun | None:
+        statement = select(ReconciliationRunModel).where(ReconciliationRunModel.id == run_id)
+        return await self._one(statement, for_update=for_update)
+
+    async def get_running(self, *, for_update: bool = False) -> ReconciliationRun | None:
+        # Served by uq_reconciliation_runs_running: at most one row matches.
+        statement = select(ReconciliationRunModel).where(ReconciliationRunModel.status == ReconciliationStatus.RUNNING)
+        return await self._one(statement, for_update=for_update)
+
+    async def save(self, run: ReconciliationRun) -> None:
+        model = self._loaded.get(run.id)
+        if model is None:
+            msg = f"reconciliation run {run.id} was not loaded by this repository"
+            raise RuntimeError(msg)
+        update_reconciliation_run_model(run, model)
+
+    async def _one(
+        self, statement: Select[tuple[ReconciliationRunModel]], *, for_update: bool
+    ) -> ReconciliationRun | None:
+        if for_update:
+            statement = statement.with_for_update(of=ReconciliationRunModel, key_share=True).execution_options(
+                populate_existing=True
+            )
+        model = await self._session.scalar(statement)
+        if model is None:
+            return None
+        self._loaded[model.id] = model
+        return reconciliation_run_to_domain(model)
+
+
+# The cursor's one row (CHECK id = 1).
+_CURSOR_ID: Final = 1
+
+
+class SqlReconciliationCursor:
+    """The cursor's row, made at 0 on first use: the revision inserts no data."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def lock(self) -> int:
+        # A concurrent first use waits on the primary key until the other transaction ends, then does nothing.
+        await self._session.execute(
+            insert(ReconciliationCursorModel)
+            .values(id=_CURSOR_ID, position=0, updated_at=func.now())
+            .on_conflict_do_nothing(index_elements=[ReconciliationCursorModel.id])
+        )
+        position = await self._session.scalar(
+            select(ReconciliationCursorModel.position)
+            .where(ReconciliationCursorModel.id == _CURSOR_ID)
+            .with_for_update(key_share=True)
+        )
+        if position is None:
+            msg = "the reconciliation cursor row is missing after its insert"
+            raise RuntimeError(msg)
+        return position
+
+    async def move(self, position: int, *, now: datetime) -> None:
+        await self._session.execute(
+            update(ReconciliationCursorModel)
+            .where(ReconciliationCursorModel.id == _CURSOR_ID)
+            .values(position=position, updated_at=now)
+        )
+
+
+class SqlReconciliationItems:
+    """Insert only, on the unit of work's session: the row commits or rolls back with the event's settlement."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def add(self, item: ReconciliationItemEntry) -> None:
+        self._session.add(reconciliation_item_to_model(item))

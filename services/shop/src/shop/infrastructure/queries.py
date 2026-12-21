@@ -2,21 +2,34 @@
 
 The catalog and the customers go by id ascending, a customer's orders, ledger entries and top-ups newest first
 (UUIDv7 ids are time-ordered). The id is unique, so the order is stable without a second key. ``count`` has the
-``WHERE`` and ``JOIN`` of ``list`` and no ``ORDER BY``, ``LIMIT`` or ``OFFSET``.
+``WHERE`` and ``JOIN`` of ``list`` and no ``ORDER BY``, ``LIMIT`` or ``OFFSET``. The panel's runs go by their start,
+newest first, with the id behind it; a run's items in the order they were written (id ascending).
 """
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
 from kit.pagination import OffsetPageRequest
-from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView, TopUpView
+from shop.application.views import (
+    AccountView,
+    CustomerView,
+    LedgerEntryView,
+    OrderView,
+    ProductView,
+    ReconciliationItemView,
+    ReconciliationRunView,
+    TopUpView,
+)
+from shop.domain.reconciliation import ReconciliationAction
 from shop.infrastructure.persistence.mapper import (
     ledger_entry_to_domain,
     order_to_domain,
     product_to_domain,
+    reconciliation_item_view,
+    reconciliation_run_to_domain,
     top_up_to_domain,
 )
 from shop.infrastructure.persistence.models import (
@@ -25,6 +38,8 @@ from shop.infrastructure.persistence.models import (
     LedgerEntryModel,
     OrderModel,
     ProductModel,
+    ReconciliationItemModel,
+    ReconciliationRunModel,
     TopUpModel,
 )
 from shop.infrastructure.persistence.visibility import visible
@@ -153,3 +168,53 @@ class SqlTopUpQueries:
     async def count(self, customer_id: uuid.UUID) -> int:
         statement = select(func.count()).select_from(TopUpModel).where(TopUpModel.customer_id == customer_id)
         return await self._session.scalar(statement) or 0
+
+
+class SqlReconciliationQueries:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def list_runs(self, page: OffsetPageRequest) -> list[ReconciliationRunView]:
+        # Served by ix_reconciliation_runs_started_at_id, read backwards.
+        statement = (
+            select(ReconciliationRunModel)
+            .order_by(ReconciliationRunModel.started_at.desc(), ReconciliationRunModel.id.desc())
+            .offset(page.offset)
+            .limit(page.limit)
+        )
+        return [
+            ReconciliationRunView.of(reconciliation_run_to_domain(model))
+            for model in await self._session.scalars(statement)
+        ]
+
+    async def count_runs(self) -> int:
+        return await self._session.scalar(select(func.count()).select_from(ReconciliationRunModel)) or 0
+
+    async def get_run(self, run_id: uuid.UUID) -> ReconciliationRunView | None:
+        model = await self._session.scalar(select(ReconciliationRunModel).where(ReconciliationRunModel.id == run_id))
+        return ReconciliationRunView.of(reconciliation_run_to_domain(model)) if model is not None else None
+
+    async def list_items(
+        self, run_id: uuid.UUID, action: ReconciliationAction | None, page: OffsetPageRequest
+    ) -> list[ReconciliationItemView]:
+        # Served by ix_reconciliation_items_run_id_id; the action is a residual filter over one run's items.
+        statement = (
+            select(ReconciliationItemModel)
+            .where(ReconciliationItemModel.run_id == run_id, _of_action(action))
+            .order_by(ReconciliationItemModel.id)
+            .offset(page.offset)
+            .limit(page.limit)
+        )
+        return [reconciliation_item_view(model) for model in await self._session.scalars(statement)]
+
+    async def count_items(self, run_id: uuid.UUID, action: ReconciliationAction | None) -> int:
+        statement = (
+            select(func.count())
+            .select_from(ReconciliationItemModel)
+            .where(ReconciliationItemModel.run_id == run_id, _of_action(action))
+        )
+        return await self._session.scalar(statement) or 0
+
+
+def _of_action(action: ReconciliationAction | None) -> ColumnElement[bool]:
+    return ReconciliationItemModel.action == action if action is not None else true()
