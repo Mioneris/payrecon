@@ -1,0 +1,361 @@
+    - {path: Dockerfile, lines: 1-47, why: образец multi-stage}
+    - {path: docker-compose.yml, lines: 86-168, why: куда и как добавить frontend}
+    - {path: docker-compose.local.yml, lines: 1-40, why: override стенда lane-b}
+    - {path: .github/workflows/gates.yml, lines: 1-38, why: образец workflow}
+    - {path: docs/frontend.md, lines: 1-138, why: что дополнить}
+    - {path: .claude/rules/git.md, lines: 1-30, why: слияние дорожки B}
+    - {path: .claude/knowledge/decisions/D-0029-spa-ledger-rows-deferred.md, lines: 1-45, why: строки ленты вживую с 4.1}
+    first_step: s1
+  test: null
+questions: []
+git:
+  commits: []
+  shipped: null
+---
+## Контекст
+
+Подфаза 5.2, дорожка B ([[D-0020]]), worktree `/home/<user>/projects/maddevs-lane-spa`. R6 в браузере: страница
+истории (остаток, лента проводок с причиной), контейнер `frontend` с nginx в `docker-compose.yml`, CI фронта,
+`docs/frontend.md`. Брифинг — `.claude/briefing-spa-history.md` (свежий: HEAD `451754c` = `origin/main`, Scope не
+менялся). Не входит: статусы пополнений, «восстановлено сверкой», панели (5.3); `services/`, `packages/`, `uv.lock`,
+`docs/architecture.md`.
+
+Факты:
+- API хватает, бэкенд не меняется: `GET /api/shop/v1/account` → `AccountOut {currency, balance}`; `GET
+  /api/shop/v1/account/ledger?limit&offset` → `LedgerEntryPageOut {items, total, limit, offset}`, элемент
+  `LedgerEntryOut {id, kind, amount (со знаком), balance_after, order_id|null, top_up_id|null, created_at}`
+  (`frontend/src/api/generated/shop.d.ts:219-258`), новые сверху (`services/shop/src/shop/infrastructure/queries.py:102-109`).
+  Холдов в домене нет → «доступный остаток» = `balance`.
+- Живых проводок до 4.1 нет: строки — ветки по контракту, вживую с 4.1 ([[D-0029]]).
+- Эталон страницы — `frontend/src/pages/Orders.tsx:18-150` (ступень 2, проверку проходит: пагинация, без N+1,
+  константы статусов); `Pager` (`frontend/src/components/Pager.tsx`), `listOrders` (`frontend/src/api/shop.ts:48-50`).
+- Dockerfile — по образцу root `Dockerfile:9-47` (multi-stage, база через `ARG`, non-root). Образ
+  `nginxinc/nginx-unprivileged:1.30.5-alpine`: uid 101, `listen 8080`, конфиг `/etc/nginx/conf.d/default.conf`,
+  `pid /tmp/nginx.pid`, есть `/usr/bin/wget` (проверено `docker run`). `node:22-alpine` доступен (`docker manifest
+  inspect`); `.nvmrc` = `22`, `engines.node >=22.22`.
+- nginx: `proxy_pass` с переменной без URI передаёт исходный URI, имя резолвится через `resolver` (nginx docs
+  `ngx_http_proxy_module`, Context7). Middleware хоста/forwarded в бэкенде нет (`grep TrustedHost|forwarded` пусто).
+- Compose: последний сервис `load` (`docker-compose.yml:155-164`), затем `volumes:` (`:166`); конвенция портов
+  `${PUBLISH_*_PORT:-…}`, тегов `${IMAGE_TAG:-dev}` (`:4-5,22,29`); healthcheck и `depends_on: service_healthy` —
+  `:94-101`.
+- CI: образец `.github/workflows/gates.yml` (checkout@v7, `permissions: contents: read`, `concurrency`).
+  `actions/setup-node@v7` (тег `v7` есть, latest v7.2.0); автокэш npm только при `packageManager` в `package.json` —
+  его нет, поэтому `cache: npm` + `cache-dependency-path` явно (README v7.2.0).
+
+## Design
+
+**s1 — история.** `src/api/shop.ts`: типы `LedgerEntry = Schemas['LedgerEntryOut']`, `LedgerEntryPage =
+Schemas['LedgerEntryPageOut']`, константы `LedgerEntryKind = {ORDER_DEBIT: 'order_debit', TOPUP_CREDIT:
+'topup_credit'} as const satisfies Record<string, Schemas['LedgerEntryKind']>`, функция `listLedger(token, page)` →
+`GET ${BASE}/account/ledger` с `query: page`. Страница `src/pages/History.tsx` (маршрут `history` в `App.tsx` под
+`Layout`, `NavLink` «История» в `Layout.tsx` после «Заказы»):
+- блок остатка: `account` из `useSession()` (тот же, что в шапке), текст «Доступно» + `formatMoney(balance,
+  currency)`; при входе на страницу — `refreshAccount()` один раз, чтобы остаток и лента были из одного момента;
+- лента: `PAGE_LIMIT = 20`, offset из `?offset=` (`parseOffset`, как в `Orders`), флаг `ignore`, состояния
+  loading/error(+«Повторить»)/ready, `Pager`; строка — дата (`Intl.DateTimeFormat` как в `Orders`), причина по `kind`
+  через `switch` по константам: `order_debit` → «Оплата заказа №<order_id.slice(-8)>» ссылкой `Link` на `/orders`;
+  `topup_credit` → «Пополнение» (без статуса — детали в 5.3); сумма со знаком (`amount` как есть, класс по первому
+  символу `-`, без арифметики на клиенте — `money.ts:1`); «остаток после» — `balance_after`;
+- пусто на первой странице — «Движений по счёту пока нет — они появятся после оплаты заказа или пополнения»;
+- статусы заказов — на `/orders` (чип), под заголовком истории ссылка «Статусы заказов →».
+Стили — в `index.css` рядом с `.order-list`/`.order` (переиспользовать `.card`, `.page-head`, `.muted`, `.empty`),
+мобильный брейкпоинт — как у `.order__row` (`index.css:550`).
+Проверки: `npm run build`, `npm run lint`; вживую `npm run dev` против lane-b (`frontend/.env.local` → 18491/18492):
+вход → «История»: 0.00, пустая лента, пагинатора нет; оплата из каталога → `insufficient_funds`, лента остаётся пустой
+(списания нет).
+
+**s2 — контейнер.** `frontend/Dockerfile`: `ARG NODE_IMAGE=node:22-alpine`, `ARG NGINX_IMAGE=nginxinc/nginx-unprivileged:1.30.5-alpine`;
+stage `build`: `WORKDIR /app`, `COPY package.json package-lock.json ./`, `RUN npm ci`, `COPY . .`, `RUN npm run build`;
+финальный stage: `COPY nginx.conf /etc/nginx/conf.d/default.conf`, `COPY --from=build /app/dist
+/usr/share/nginx/html`, `EXPOSE 8080`, пользователь образа (101) не меняется. `frontend/nginx.conf` — один `server`:
+- `listen 8080`; `resolver 127.0.0.11 valid=10s ipv6=off`;
+- `location /api/shop/ { set $shop http://shop-api:8000; proxy_pass $shop; }` и так же `/api/paymock/` →
+  `paymock-api:8000` — без URI в `proxy_pass`, путь уходит как есть; `proxy_set_header Host $host`,
+  `X-Forwarded-For`, `X-Forwarded-Proto`; `Authorization` не трогается и не добавляется;
+- `location /assets/ { expires 1y; add_header Cache-Control "public, immutable"; }`;
+- `location / { try_files $uri /index.html; add_header Cache-Control "no-cache"; }`.
+Имена `shop-api`/`paymock-api` — имена сервисов compose; переменная позволяет nginx стартовать без бэкенда и
+переживать пересоздание контейнера API (иначе IP кэшируется на старте → 502).
+`frontend/.dockerignore`: `node_modules`, `dist`, `.env*`, `*.local`. Root `.dockerignore`: строка `frontend/` в
+конце (контекст образов сервисов; `Dockerfile:22-31` frontend не копирует).
+Проверки: `docker build -t payrecon-frontend:check frontend`; `docker run --rm --entrypoint sh payrecon-frontend:check
+-c 'grep -r sk_test /usr/share/nginx/html /etc/nginx || echo clean'` → `clean`; `nginx -t` в образе.
+
+**s3 — CI.** `.github/workflows/frontend.yml`: `name: frontend`; `on: push (branches: [main], paths: [frontend/**,
+.github/workflows/frontend.yml]), pull_request (те же paths), workflow_dispatch`; `permissions: contents: read`;
+`concurrency: frontend-${{ github.ref }}`, `cancel-in-progress: true`; job `frontend`, `runs-on: ubuntu-latest`,
+`defaults.run.working-directory: frontend`. Шаги: `actions/checkout@v7`; `actions/setup-node@v7` с
+`node-version-file: frontend/.nvmrc`, `cache: npm`, `cache-dependency-path: frontend/package-lock.json`; `npm ci`;
+`npm run lint`; `npm run build`; «no merchant key in bundle»: `if grep -r sk_test dist; then exit 1; fi`;
+`docker build -t payrecon-frontend:ci .`. Локально — те же команды по очереди.
+
+**s4 — compose (последний шаг кода).** В конец `services:` после `load` (перед `volumes:`) отдельный блок с
+комментарием:
+```yaml
+  # The SPA behind nginx: one origin, /api/shop/ and /api/paymock/ proxied to the APIs (docs/frontend.md).
+  frontend:
+    build: frontend
+    image: payrecon-frontend:${IMAGE_TAG:-dev}
+    ports:
+      - "${PUBLISH_FRONTEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      shop-api:
+        condition: service_healthy
+      paymock-api:
+        condition: service_healthy
+```
+Шапку файла (`:1-5`) и существующие сервисы не трогать. `docker-compose.local.yml` (вне git): `frontend: image:
+payrecon-frontend:lane-b`, `ports: !override ["18490:8080"]`. Затем `docker compose -p payrecon-lane-b -f
+docker-compose.yml -f docker-compose.local.yml up -d --build --wait` (заодно пересборка сервисов на `451754c`).
+Сценарий через `http://localhost:18490` (headless, как в 5.1): вход demo-покупателем; каталог «Купить» →
+`insufficient_funds` с суммами и ссылкой на пополнение; `/orders` — заказ «не оплачен», «Оплатить» →
+`insufficient_funds`; `/history` — 0.00, пустая лента; перезагрузка на `/history` и `/orders?offset=0` — страница, не
+404 (SPA fallback); `/top-up` — выключенная кнопка «Создать платёж — подключается в 5.3», шагов карты нет;
+`docker compose … up -d --force-recreate shop-api` → следующий запрос 401 → вход «Сессия истекла» (не 502); `curl -s
+localhost:18490/api/paymock/health` и `/api/shop/health` — 200; `grep sk_test` в контейнере пуст.
+`docker compose config` основного файла без override (порт 8080) — валиден.
+
+**s5 — документация.** `docs/frontend.md`: страница `/history` в таблице страниц; раздел «Контейнер» (Dockerfile,
+nginx: прокси, resolver, fallback, кэш; `docker compose up` → `http://localhost:8080`; `PUBLISH_FRONTEND_PORT`,
+`IMAGE_TAG`; порядок старта; что видно на пополнении в контейнере и почему ключа нет); раздел «CI» (`frontend.yml`,
+кэш npm); «Ограничения»: снять «Раздача…» (`:138`), добавить «Проводки в истории вживую — с 4.1» ([[D-0029]]).
+`.claude/knowledge/system.md:21,52`: фронт в compose раздаёт nginx, прокси Vite — только dev.
+
+## Передача: контекст
+
+- Задача: подфаза 5.2 дорожки B в worktree `/home/<user>/projects/maddevs-lane-spa` — история `/history`,
+  контейнер `frontend` (nginx), сервис в `docker-compose.yml` последним шагом кода, `.github/workflows/frontend.yml`,
+  `docs/frontend.md`. Первый шаг — `git switch -c feat/spa-history origin/main` (worktree сейчас detached на
+  `451754c` = `origin/main`), затем s1.
+- Решения и источники: брифинг `.claude/briefing-spa-history.md`; [[D-0029]] (строки ленты вживую с 4.1, без
+  временного кода); [[D-0027]], [[D-0028]] (стенд lane-b), [[D-0020]] (что трогает дорожка B); весь Decisions Log выше.
+- Отвергнутое: зачисление на стенде lane-b SQL-ом или самописной сборкой `CreditTopUp` ([[D-0029]] § Отвергнуто);
+  название товара в строке ленты через `GET /orders/{id}` (N+1).
+- Только в чате: владелец — «не переусердствуй, чтобы в 4.1 не пришлось много править за тобой»: никакого кода под
+  отсутствующие ручки пополнений, только контракт `LedgerEntryOut`. Техническое: `.claude` в worktree — симлинк на
+  основной каталог, поэтому `state.py snapshot` без `--repo` снимает репо дорожки A; передавать
+  `--repo /home/<user>/projects/maddevs-lane-spa`. База знаний — коммит только своих файлов (`git -C .claude add
+  <файлы>`), не `kb commit`. Стенды `payrecon-qa` и `payrecon-lane-c` не трогать.
+
+## Передача в /test
+[Заполняет `/qa-transfer` (формат — `~/.claude/commands/qa-transfer.md`), иначе пусто. Машинная часть —
+`handoff.test` (снимок с merge-base, `enforced_at`, порты стенда); здесь — проза, ≤ 5 КБ, без секретов:]
+- Задача: [1–3 строки, что и зачем]
+- Реализовано: [по файлам — строка и ключевые `file:line`; это карта, а не доказательство]
+- Намерения (`spec`): [бизнес-правила, как их понимала сессия реализации, с входами; `Enforced at` — в `handoff.test`]
+- Решения и источники: [первыми — написанные до реализации: брифинги, resolve, Decisions Log; затем прочее]
+- Вне объёма и пробелы: [что не тестируется, `suspect`, спорные места]
+- Стенд: [поднят ли, сид, что падало; порты — в `handoff.test.stand`]
+
+## Требования
+[Список R и `suspect` из Фазы 1 `/test` (`ref/test/requirements.md`; при `tdd: red-first` — до кода, S1); до `/test` пусто.]
+
+## Красный (S1)
+[Только `tdd: red-first`. Заполняет `/test red` прозой: тесты S1 (файлы, что каждый доказывает), какие R покрыты, что
+красное и почему (отсутствие поведения), коммит тестов. Машинная часть — `handoff.red` (артефакт `qa/.state/red.json`,
+коммит, id R); при `post-hoc` и `none` пусто.]
+
+## Decisions Log
+
+- `tdd: none`: `.claude/testing.yml` покрывает Python-бэкенд, фронт вне центра тестирования и без тестов ([[D-0006]],
+  [[D-0020]] «5.x — без тестов фронта»); проверки — сборка, линт, сценарий на стенде lane-b.
+- Строки ленты вживую — с 4.1, во фронте без временного кода ([[D-0029]]).
+- Название товара в строке ленты не показывается: `GET /orders/{id}` на проводку — N+1; номер заказа и ссылка на
+  `/orders` достаточны для «что изменило баланс».
+- Статусы заказов — существующая `/orders`, без дублирующего блока в истории: фильтра по статусу в API нет.
+- nginx-upstream через `resolver 127.0.0.11` и переменную: статический `proxy_pass` кэширует IP на старте → 502 после
+  пересоздания API (сценарий 5.1 с рестартом `shop-api`).
+- Образ раздачи — `nginx-unprivileged` (non-root, как сервисы `Dockerfile:39,44`) вместо `nginx` + своего пользователя.
+- `docker build` в CI фронта — проверяет новый Dockerfile, без пуша образа.
+- Шапка `docker-compose.yml` не правится ради `PUBLISH_FRONTEND_PORT` — конфликт с A и C; переменная — в docs.
+
+## Issues
+
+- Строка владельцу для дорожки C (не блокер): после слияния 5.2 обычный `up` поднимает и `frontend` на 8080; в
+  env-наборе стенда C (`docs/acceptance.md:29-34`) нужна `PUBLISH_FRONTEND_PORT=28080`, иначе столкновение с
+  dev-стендом основного каталога.
+- Строка владельцу для дорожки A (не блокер, к 4.1/4.2): истории 5.3 нужны статус пополнения и пометка «восстановлено
+  сверкой» по `top_up_id` — в `LedgerEntryOut` их нет, должны прийти ручками пополнений.
+
+## Результат /test
+[Заполняет сессия `/test` прозой — что всплыло; машинное — в `qa/.state`. До этого пусто.]
+----
+# Briefing: Подфаза 5.2 «SPA: история, контейнер, CI фронта» (дорожка B)
+Slug: spa-history
+Date: 2026-12-21 18:40
+Branch: detached `origin/main` (ветка `feat/spa-history` ещё не создана — её создаёт `/plan`)  HEAD: 451754c
+Dirty: чисто
+
+## Task
+
+R6 в браузере: страница истории (доступный остаток, лента проводок с причиной «заказ / пополнение», limit/offset),
+контейнер `frontend` (multi-stage, nginx, один origin для `/api/shop/` и `/api/paymock/`) последним шагом в
+`docker-compose.yml`, `.github/workflows/frontend.yml` (сборка и линт), дополнение `docs/frontend.md`.
+Не входит: статусы пополнений, «восстановлено сверкой», панели (5.3); правки `services/`, `packages/`, `uv.lock`,
+`docs/architecture.md`.
+
+## Current Behavior
+
+- Worktree переведён на свежий `origin/main` `451754c` (5.1 `28aea87` + 6.1). Между `28aea87` и `451754c` в
+  `services/` и `frontend/` изменений нет: 6.1 тронул `docker-compose.yml`, `tests/acceptance/**`, `docs/`, `.gitignore`
+  (`git diff --stat 28aea87 HEAD`). Сгенерированные типы `frontend/src/api/generated/shop.d.ts` актуальны.
+- Маршруты SPA: `/login`, `/catalog`, `/orders`, `/top-up` (`frontend/src/App.tsx:13-24`); истории нет. Навигация —
+  `frontend/src/components/Layout.tsx:9-12`, баланс в шапке — из `SessionContext` (`account`, `refreshAccount`,
+  `frontend/src/auth/SessionContext.tsx:51-70`).
+- В `frontend/src/api/shop.ts` нет функции ленты: есть `getAccount` (`:57-59`), `listOrders` (`:48-50`), тип ленты не
+  экспортирован.
+- Раздача — только `npm run dev` и `vite preview` (`docs/frontend.md:138`); прокси `/api/shop`, `/api/paymock` и
+  dev-маршрут `/dev/paymock/payments` с ключом — только в `vite.config.ts:18-36` (`!isPreview`).
+- Страница пополнения в prod-сборке: кнопка «Создать платёж — подключается в 5.3» выключена, вызов
+  `devCreatePayment` закрыт `import.meta.env.DEV` (`frontend/src/pages/TopUp.tsx:39,102-110,119`).
+- В `docker-compose.yml` фронта нет; последний сервис — `load` (`:155-164`), затем `volumes:` (`:166`). Порты и теги
+  параметризованы 6.1: `${PUBLISH_*_PORT:-…}`, `${IMAGE_TAG:-dev}` (`:4-5,22,29,60,93,113`).
+- Root `.dockerignore` не исключает `frontend/` (`.dockerignore`, 10 строк): `node_modules` уходит в контекст сборки
+  образов сервисов (D-0028 «Последствия»: исключение добавляет 5.2).
+- CI — только `gates.yml` (Python); фронт в Actions не собирается.
+- Стенд `payrecon-lane-b` поднят на образах от 18:14 (код `28aea87`, сервисы с тех пор не менялись);
+  `docker compose -p payrecon-lane-b -f docker-compose.yml -f docker-compose.local.yml config` на `451754c` валиден.
+
+## Desired Behavior
+
+**История `/history`** (пункт «История» в навигации):
+- остаток — `GET /api/shop/v1/account` → `AccountOut {currency, balance}`; «доступный» = `balance`: холдов и
+  резервов в домене нет (`grep available|hold|reserved services/shop/src/shop/domain` — пусто);
+- лента — `GET /api/shop/v1/account/ledger?limit&offset` → `{items, total, limit, offset}`, новые сверху (`id DESC`,
+  `services/shop/src/shop/infrastructure/queries.py:102-109`, индексом `customer_id, id`). Строка: дата, причина по
+  `kind` (`order_debit` — «Оплата заказа №<последние 8 id>», как на `/orders`, `Orders.tsx:107`; `topup_credit` —
+  «Пополнение» без статуса — детали в 5.3), сумма со знаком (`amount` «-80.00» / «100.00», D-0015), остаток после
+  (`balance_after`). Пагинация — `useSearchParams` + `Pager`, как `/orders`;
+- статусы заказов — уже на `/orders` (чип `paid/unpaid`, `Orders.tsx:111-113`); история ссылается на него, дублирующего
+  блока нет (фильтра по статусу в API нет);
+- пустая лента — «Движений по счёту пока нет».
+
+**Контейнер `frontend`**: `frontend/Dockerfile` — stage `node:22-alpine` (`npm ci`, `npm run build`), stage
+`nginxinc/nginx-unprivileged:1.30.5-alpine` (уже есть локально; non-root, как `Dockerfile:39,44` сервисов), порт
+8080. `frontend/nginx.conf`:
+- `location /api/shop/` → `http://shop-api:8000`, `location /api/paymock/` → `http://paymock-api:8000` без rewrite
+  (сервисы сами слушают префиксы `/api/shop`, `/api/paymock` — healthcheck `docker-compose.yml:95,115`);
+- upstream через `resolver 127.0.0.11` + переменная: иначе nginx кэширует IP на старте и после пересоздания
+  `shop-api` отдаёт 502 (сценарий 5.1 включает рестарт `shop-api`);
+- SPA fallback `try_files $uri /index.html` (BrowserRouter); `index.html` — `no-cache`, `/assets/` — долгий кэш;
+- `Authorization` не добавляется, маршрута `/dev/paymock/payments` нет. Ключ магазина — только в окружении
+  `paymock-api`.
+
+**Что видит пополнение в контейнере**: шаг «1. Сумма» с выключенной кнопкой «Создать платёж — подключается в 5.3»
+(`TopUp.tsx:107-110`), без dev-подсказки (`:119`); шагов «Карта» и «Статус» нет — платежа нет. Проверка ключа:
+`grep -r sk_test` по `dist` и по образу пуст.
+
+**Compose**: сервис `frontend` — в конце `services:`, после `load`, отдельным блоком: `build: frontend`,
+`image: payrecon-frontend:${IMAGE_TAG:-dev}`, `ports: "${PUBLISH_FRONTEND_PORT:-8080}:8080"`, `depends_on`
+`shop-api` и `paymock-api` с `service_healthy`, healthcheck `wget` по `http://127.0.0.1:8080/`. Шапку файла (`:4-5`)
+не трогать — конфликт с дорожками A и C; переменная документируется в `docs/frontend.md`. Порядок старта:
+postgres → migrate-* → shop-api/paymock-api healthy → frontend; `up --wait` ждёт и фронт.
+
+**Стенд дорожки B**: `docker-compose.local.yml` (вне git) — `frontend: image payrecon-frontend:lane-b`,
+`ports: !override ["18490:8080"]` (порт свободен, `ss -ltn`).
+
+**CI** `.github/workflows/frontend.yml` по образцу `gates.yml`: `push: main`, `pull_request`, `workflow_dispatch`,
+`paths: frontend/**, .github/workflows/frontend.yml`; `permissions: contents: read`; `concurrency`;
+`defaults.run.working-directory: frontend`. Шаги: `actions/checkout@v7`, `actions/setup-node@v7` (плавающий тег есть —
+`GET …/git/ref/tags/v7` 200; latest v7.2.0) с `node-version-file: frontend/.nvmrc`, `cache: npm`,
+`cache-dependency-path: frontend/package-lock.json` — автокэша нет: в `package.json` нет `packageManager`
+(README setup-node v7.2.0, Context7); `npm ci`, `npm run lint`, `npm run build`, проверка `! grep -r sk_test dist`,
+`docker build frontend` (проверяет Dockerfile, без пуша). `node_modules` setup-node не кэширует — кэшируется
+`~/.npm`, `npm ci` ставит из него.
+
+**`.dockerignore`**: root — строка `frontend/`; `frontend/.dockerignore` — `node_modules`, `dist`, `.env*`, `*.local`.
+
+## Call Chain
+
+| Слой | Файл | Символ |
+|---|---|---|
+| SPA маршрут | `frontend/src/App.tsx:14-25` | `Route` под `RequireSession` + `Layout` (добавить `history`) |
+| Навигация | `frontend/src/components/Layout.tsx:9-12` | `NavLink` |
+| Страница | `frontend/src/pages/History.tsx` (новый) | по образцу `Orders` |
+| API-функция | `frontend/src/api/shop.ts` | новая `listLedger(token, page)`, типы `LedgerEntry`, `LedgerEntryPage`, константы `LedgerEntryKind` |
+| Транспорт | `frontend/src/api/client.ts:28` | `request` |
+| Раздача | nginx `frontend/nginx.conf` (новый) | `location /api/shop/`, `/api/paymock/`, `/` |
+| HTTP shop | `services/shop/src/shop/presentation/http/account.py:19-29` | `get_account`, `list_ledger_entries` (не меняются) |
+| Use case | `services/shop/src/shop/application/use_cases/queries.py` | `GetAccount`, `ListLedgerEntries` |
+| Чтение | `services/shop/src/shop/infrastructure/queries.py:102-109` | лента `customer_id = ? ORDER BY id DESC LIMIT/OFFSET` |
+| Схема | `frontend/src/api/generated/shop.d.ts:219-258` | `LedgerEntryKind`, `LedgerEntryOut`, `LedgerEntryPageOut` |
+
+## Reference Implementation
+
+| Что | Ступень | Образец | Вердикт |
+|---|---|---|---|
+| Страница истории | 2 | `frontend/src/pages/Orders.tsx:18-150` — `useSearchParams` offset, флаг `ignore`, состояния loading/error/ready, `Pager` | проходит: пагинация есть, без N+1 (названия — один `listProducts`, `:39-49`), константы `OrderStatus` вместо строк. `() => undefined` на `:44` — осознанный косметический fallback с комментарием, не проглоченная ошибка |
+| API-функция | 2 | `frontend/src/api/shop.ts:48-50` `listOrders` | проходит |
+| Пагинатор | 2 | `frontend/src/components/Pager.tsx` | проходит, переиспользуется |
+| Dockerfile | 2 | `Dockerfile:9-47` — multi-stage, база через `ARG`, non-root uid | проходит; для nginx — unprivileged-образ вместо `useradd` |
+| Сервис compose | 2 | `docker-compose.yml:88-121` — `x-*-image`, healthcheck, `depends_on: service_healthy`, `${PUBLISH_*:-}` | проходит |
+| Workflow | 2 | `.github/workflows/gates.yml` — `permissions: read`, `concurrency`, кэш менеджера пакетов | проходит |
+| nginx-конфиг | 3 | своего образца нет — официальная дока nginx (`proxy_pass` с переменной и `resolver`, `try_files`); уточнить `docs-scout` в `/plan` | — |
+
+Отклонено: показ названия товара в строке ленты через `GET /orders/{id}` на каждую проводку — N+1 (20 запросов на
+страницу); номер заказа достаточен для «что изменило баланс».
+
+## Эталон под вопросом
+
+нет
+
+## Required Changes
+
+| Файл | Что | Риск |
+|---|---|---|
+| `frontend/src/api/shop.ts` | `listLedger`, типы ленты, `LedgerEntryKind` `as const satisfies` | low |
+| `frontend/src/pages/History.tsx` (новый) | остаток, лента, пагинация, пустое состояние | low |
+| `frontend/src/App.tsx`, `components/Layout.tsx` | маршрут `history`, пункт «История» | low |
+| `frontend/src/index.css` | стили строк ленты (знак суммы, остаток после) | low |
+| `frontend/Dockerfile`, `frontend/nginx.conf`, `frontend/.dockerignore` (новые) | сборка и раздача, прокси двух API | low |
+| `.dockerignore` (root) | строка `frontend/` | low — общий файл, одна строка в конце |
+| `.github/workflows/frontend.yml` (новый) | lint, build, проверка ключа, `docker build` | low |
+| `docker-compose.yml` | сервис `frontend` в конце `services:` — последним шагом | medium — общий файл (A, C), см. Blast Radius |
+| `docker-compose.local.yml` (вне git) | тег `:lane-b`, порт 18490 | low |
+| `docs/frontend.md` | `/history`, контейнер, CI, вид пополнения в контейнере, `PUBLISH_FRONTEND_PORT`; снять «Раздача» из ограничений (`:138`) | low |
+| `.claude/knowledge/system.md` (свой файл), `roadmap.md` | строка frontend (`:21,52`): nginx вместо прокси Vite в compose; статус и «Журнал фаз» | low |
+
+## Blast Radius
+
+- **`docker-compose.yml` — общий.** Блок в конце `services:` после `load`; существующие строки не меняются →
+  конфликт слияния с A и C маловероятен.
+- **Дорожка C и dev-стенд A после слияния.** Обычный `up` теперь собирает Node-образ (сеть для `npm ci`, ~1 мин) и
+  ждёт здоровья фронта: сломанный фронт валит `up --wait` у всех. Стенд дорожки C (`-p payrecon-lane-c`, переменные
+  `docs/acceptance.md:29-34`) не знает `PUBLISH_FRONTEND_PORT` и займёт 8080 — столкнётся с dev-стендом основного
+  каталога, если тот поднят с фронтом. Нужна строка `PUBLISH_FRONTEND_PORT=28080` в env-наборе C — это файл C
+  (`docs/acceptance.md`), передаётся владельцу строкой, не правкой.
+- **Образы сервисов.** Root `.dockerignore` + `frontend/` сужает контекст; Dockerfile сервисов `frontend/` не
+  копирует (`Dockerfile:22-31`) — поведение образов не меняется.
+- **`paymock` через nginx.** `/api/paymock/` целиком открывается на порту фронта; ручки мерчанта (создание платежа,
+  лента событий) требуют ключ — поверхность та же, что у опубликованного `paymock-api` на 8001.
+- **`services/`, `packages/`, `uv.lock`** — не трогаются; API для 5.2 хватает (ниже).
+- **API для «что изменило баланс».** Хватает: `kind`, `order_id | top_up_id`, сумма со знаком, `balance_after`,
+  `created_at`, пагинация D-0018. Для 5.3 (не блокер 5.2, строка владельцу для дорожки A): истории понадобятся статус
+  пополнения и пометка «восстановлено сверкой» по `top_up_id` — в ленте их нет; должны прийти с ручками 4.1/4.2.
+
+## Open Product Questions
+
+нет — вопрос 1 закрыт: [[D-0029]] (рекомендация, владелец отдал выбор сессии). Исходная формулировка:
+
+1. **Строки ленты вживую до 4.1.** У demo-счетов баланс 0.00, зачисления нет до 4.1 (D-0027), 3.2 ещё не влита →
+   любая оплата — `insufficient_funds`, лента на стенде пуста. Критерий «история показывает проводки оплат» вживую
+   недостижим.
+   - **(Рекомендация)** По образцу D-0027: в 5.2 вживую — остаток 0.00 и пустая лента; строки `order_debit` и
+     `topup_credit` — ветки по контракту (типы из OpenAPI, `tsc -b`), вживую — в 5.3 вместе с успешной оплатой. Если
+     4.1 вольётся до закрытия 5.2 — проверить в 5.2. Компромисс: ошибку вида строки найдут только в 5.3; правка —
+     только фронт.
+   - Зачислить на своём стенде `payrecon-lane-b` (одноразовая БД, сброс `down -v`): SQL-вставка `topup_credit` с
+     обновлением баланса, затем оплата из SPA через домен → настоящая `order_debit`. Компромисс: обход домена в
+     денежных таблицах дорожки A (довод D-0027); `CreditTopUp` в DI не зарегистрирован
+     (`services/shop/src/shop/bootstrap/providers.py:118`), поэтому чисто через use case — только самописной сборкой
+     инфраструктуры; после 4.1 (FK на `top_ups`) стенд обязательно пересоздать.
+
+## Доступы
+
+Окружение staging/prod не затрагивается: только локальный стенд `payrecon-lane-b` (порты 15491, 18491, 18492, фронт
+— 18490) и публичный API GitHub на чтение (статус Actions). Проба доступов не нужна.

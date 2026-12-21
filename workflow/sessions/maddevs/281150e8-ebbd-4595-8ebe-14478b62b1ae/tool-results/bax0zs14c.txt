@@ -1,0 +1,822 @@
+=== uow.py
+     1	"""Unit of Work port.
+     2	
+     3	The use case owns the transaction boundary explicitly::
+     4	
+     5	    async with self.uow:
+     6	        order = await self.orders.get(order_id, for_update=True)
+     7	        order.cancel(...)
+     8	        await self.orders.save(order)
+     9	        await self.outbox.add(order.pull_events())
+    10	
+    11	Commit happens on a clean exit, rollback on any exception. Nothing external (HTTP, S3, broker) runs inside.
+    12	"""
+    13	
+    14	from types import TracebackType
+    15	from typing import Protocol, Self
+    16	
+    17	
+    18	class UnitOfWork(Protocol):
+    19	    async def __aenter__(self) -> Self: ...
+    20	
+    21	    async def __aexit__(
+    22	        self,
+    23	        exc_type: type[BaseException] | None,
+    24	        exc: BaseException | None,
+    25	        tb: TracebackType | None,
+    26	    ) -> None: ...
+=== db/integrity.py
+     1	"""Translate constraint violations into domain errors by constraint name.
+     2	
+     3	With SQLAlchemy 2.0 + asyncpg the driver exception sits at ``exc.orig.__cause__`` (``exc.orig`` is the DBAPI
+     4	adapter wrapper, not an asyncpg error). Names are deterministic thanks to ``NAMING_CONVENTION``.
+     5	"""
+     6	
+     7	from collections.abc import Mapping
+     8	from dataclasses import dataclass
+     9	from typing import Final
+    10	
+    11	from sqlalchemy.exc import DBAPIError, IntegrityError
+    12	
+    13	from kit.errors import AppError
+    14	
+    15	
+    16	@dataclass(frozen=True, slots=True)
+    17	class ConstraintViolation:
+    18	    constraint: str | None
+    19	    sqlstate: str | None
+    20	
+    21	
+    22	def violation_of(exc: IntegrityError) -> ConstraintViolation:
+    23	    # asyncpg ships no type stubs, so its error attributes are read defensively instead of via isinstance.
+    24	    cause = exc.orig.__cause__ if exc.orig is not None else None
+    25	    constraint: object = getattr(cause, "constraint_name", None)
+    26	    return ConstraintViolation(
+    27	        constraint=constraint if isinstance(constraint, str) else None, sqlstate=sqlstate_of(exc)
+    28	    )
+    29	
+    30	
+    31	type ConstraintErrors = Mapping[str, type[AppError]]
+    32	"""Constraint name -> error raised instead of the IntegrityError. Declared by each service in its DI setup."""
+    33	
+    34	
+    35	# The statement waited for a lock longer than ``lock_timeout``.
+    36	LOCK_NOT_AVAILABLE: Final = "55P03"
+    37	# PostgreSQL broke a cycle of transactions waiting for each other's rows by aborting this one.
+    38	DEADLOCK_DETECTED: Final = "40P01"
+    39	
+    40	
+    41	def sqlstate_of(exc: DBAPIError) -> str | None:
+    42	    cause = exc.orig.__cause__ if exc.orig is not None else None
+    43	    sqlstate: object = getattr(cause, "sqlstate", None) or getattr(exc.orig, "sqlstate", None)
+    44	    return sqlstate if isinstance(sqlstate, str) else None
+    45	
+    46	
+    47	def translate(exc: IntegrityError, errors: ConstraintErrors) -> AppError | None:
+    48	    violation = violation_of(exc)
+    49	    error_type = errors.get(violation.constraint) if violation.constraint else None
+    50	    return error_type(extra={"constraint": violation.constraint}) if error_type else None
+=== db/engine.py
+     1	"""Engine and session factory. One session per unit of work scope (HTTP request, message, task)."""
+     2	
+     3	from sqlalchemy import URL
+     4	from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+     5	
+     6	from kit.settings import PostgresSettings
+     7	
+     8	
+     9	def database_url(settings: PostgresSettings) -> URL:
+    10	    return URL.create(
+    11	        "postgresql+asyncpg",
+    12	        username=settings.user,
+    13	        password=settings.password.get_secret_value(),
+    14	        host=settings.host,
+    15	        port=settings.port,
+    16	        database=settings.db,
+    17	    )
+    18	
+    19	
+    20	def create_engine(settings: PostgresSettings, *, application_name: str) -> AsyncEngine:
+    21	    return create_async_engine(
+    22	        database_url(settings),
+    23	        pool_size=settings.pool_size,
+    24	        max_overflow=settings.max_overflow,
+    25	        pool_pre_ping=True,
+    26	        connect_args={
+    27	            # Connection attempt deadline: an unreachable server must fail fast, not after the OS TCP timeout.
+    28	            "timeout": settings.connect_timeout_s,
+    29	            "server_settings": {
+    30	                "application_name": application_name,
+    31	                "statement_timeout": str(settings.statement_timeout_ms),
+    32	                "lock_timeout": str(settings.lock_timeout_ms),
+    33	                # A forgotten open transaction would block vacuum and hold locks; the server cuts it off.
+    34	                "idle_in_transaction_session_timeout": str(settings.statement_timeout_ms * 4),
+    35	            },
+    36	        },
+    37	    )
+    38	
+    39	
+    40	def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:
+    41	    # expire_on_commit=False: entities mapped before commit stay readable after it without lazy IO.
+    42	    # autoflush=False: writes reach the database at explicit flush/commit points only.
+    43	    return async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+=== db/base.py
+     1	"""Declarative base pieces.
+     2	
+     3	Each service builds its own ``Base`` bound to its schema::
+     4	
+     5	    class Base(DeclarativeBase):
+     6	        metadata = service_metadata("ref_orders")
+     7	        type_annotation_map = TYPE_ANNOTATION_MAP
+     8	
+     9	ORM models live in infrastructure and never leave it: repositories map them to domain entities.
+    10	"""
+    11	
+    12	from datetime import datetime
+    13	from typing import Any
+    14	
+    15	from sqlalchemy import DateTime, MetaData, func, text
+    16	from sqlalchemy.orm import Mapped, mapped_column
+    17	
+    18	# Deterministic constraint names: errors are translated by constraint name, and migrations stay readable.
+    19	NAMING_CONVENTION = {
+    20	    "ix": "ix_%(column_0_label)s",
+    21	    "uq": "uq_%(table_name)s_%(column_0_name)s",
+    22	    "ck": "ck_%(table_name)s_%(constraint_name)s",
+    23	    "fk": "fk_%(table_name)s_%(column_0_name)s_%(referred_table_name)s",
+    24	    "pk": "pk_%(table_name)s",
+    25	}
+    26	
+    27	
+    28	# Every ``Mapped[datetime]`` is timestamptz: event time is always stored with its zone. A calendar day without time
+    29	# is ``Mapped[date]``. Without this map SQLAlchemy emits ``timestamp without time zone``.
+    30	TYPE_ANNOTATION_MAP: dict[Any, Any] = {datetime: DateTime(timezone=True)}
+    31	
+    32	
+    33	def service_metadata(schema: str) -> MetaData:
+    34	    return MetaData(schema=schema, naming_convention=NAMING_CONVENTION)
+    35	
+    36	
+    37	class TimestampMixin:
+    38	    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    39	    # ``onupdate`` (client side) puts now() into every ORM UPDATE; ``server_onupdate`` would need a trigger.
+    40	    updated_at: Mapped[datetime] = mapped_column(
+    41	        DateTime(timezone=True),
+    42	        server_default=func.now(),
+    43	        onupdate=func.now(),
+    44	    )
+    45	
+    46	
+    47	class VersionMixin:
+    48	    """The aggregate's version (``AggregateRoot.version``) on its root row: stored, so numbering of its events goes on.
+    49	
+    50	    Every aggregate root table takes it, events or not yet: an event added later then numbers from the right value.
+    51	    """
+    52	
+    53	    version: Mapped[int] = mapped_column(server_default=text("0"))
+    54	
+    55	
+    56	class SoftDeleteMixin:
+    57	    """Rows are never hard-deleted. Every read filters ``is_deleted`` explicitly in its repository or query.
+    58	
+    59	    No standalone index on the flag: a boolean alone is not selective. Tables add partial indexes
+    60	    ``WHERE NOT is_deleted`` that match their real queries.
+    61	    """
+    62	
+    63	    is_deleted: Mapped[bool] = mapped_column(server_default="false")
+    64	    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+=== db/enums.py
+     1	"""Enum columns stored as VARCHAR + named CHECK, and a drift check against the live database.
+     2	
+     3	Values (not member names) are stored and exposed in the API. Changing the value set always needs a hand-written
+     4	migration that swaps the CHECK; ``find_enum_drift`` catches a value added in code without that migration.
+     5	"""
+     6	
+     7	import re
+     8	from dataclasses import dataclass
+     9	from enum import StrEnum
+    10	
+    11	from sqlalchemy import Enum, MetaData, text
+    12	from sqlalchemy.ext.asyncio import AsyncConnection
+    13	
+    14	
+    15	def _values(enum: type[StrEnum]) -> list[str]:
+    16	    return [member.value for member in enum]
+    17	
+    18	
+    19	def enum_column[E: StrEnum](enum: type[E], *, name: str, length: int) -> Enum:
+    20	    """Column type for a closed set. ``name`` becomes the CHECK name via the naming convention.
+    21	
+    22	    ``length`` is explicit and has headroom: it is part of the schema, not derived from today's longest value.
+    23	    """
+    24	    longest = max(len(member.value) for member in enum)
+    25	    if length < longest:
+    26	        msg = f"length {length} is shorter than value of {longest} chars in {enum.__name__}"
+    27	        raise ValueError(msg)
+    28	    return Enum(
+    29	        enum,
+    30	        name=name,
+    31	        native_enum=False,
+    32	        create_constraint=True,
+    33	        values_callable=_values,
+    34	        length=length,
+    35	        validate_strings=True,
+    36	    )
+    37	
+    38	
+    39	@dataclass(frozen=True, slots=True)
+    40	class EnumDrift:
+    41	    table: str
+    42	    column: str
+    43	    in_code_only: frozenset[str]
+    44	    in_database_only: frozenset[str]
+    45	
+    46	
+    47	_QUOTED = re.compile(r"'((?:[^']|'')*)'")
+    48	
+    49	_CHECK_SQL = text(
+    50	    """
+    51	    SELECT pg_get_constraintdef(c.oid) AS definition
+    52	    FROM pg_constraint c
+    53	    JOIN pg_class t ON t.oid = c.conrelid
+    54	    JOIN pg_namespace n ON n.oid = t.relnamespace
+    55	    WHERE c.contype = 'c' AND n.nspname = :schema AND t.relname = :table AND c.conname = :name
+    56	    """,
+    57	)
+    58	
+    59	
+    60	async def find_enum_drift(connection: AsyncConnection, metadata: MetaData) -> list[EnumDrift]:
+    61	    """Compare every enum column of ``metadata`` with the value list in its CHECK constraint in the database."""
+    62	    drifts: list[EnumDrift] = []
+    63	    for table in metadata.sorted_tables:
+    64	        for column in table.columns:
+    65	            if not isinstance(column.type, Enum) or column.type.native_enum:
+    66	                continue
+    67	            expected = frozenset(column.type.enums)
+    68	            constraint_name = f"ck_{table.name}_{column.type.name}"
+    69	            definition = (
+    70	                await connection.execute(
+    71	                    _CHECK_SQL,
+    72	                    {"schema": table.schema, "table": table.name, "name": constraint_name},
+    73	                )
+    74	            ).scalar_one_or_none()
+    75	            actual = frozenset(v.replace("''", "'") for v in _QUOTED.findall(definition or ""))
+    76	            if expected != actual:
+    77	                drifts.append(EnumDrift(table.name, column.name, expected - actual, actual - expected))
+    78	    return drifts
+=== pagination.py
+     1	"""Cursor pagination primitives for query ports.
+     2	
+     3	Two cursors, both opaque to the client:
+     4	
+     5	- the id cursor: a list ordered by id alone. UUIDv7 ids are time-ordered, so ``ORDER BY id`` gives a stable,
+     6	  index-backed order without a separate ``(created_at, id)`` key; the cursor is the last item's id.
+     7	- the key cursor: a list ordered by other columns, the id breaking ties. The cursor carries the values of the order key
+     8	  of the last item and its id, so the next page starts from the position itself — a row taken away between the pages
+     9	  (a favorite removed, a banner deleted) does not cut the list off. Only the query knows its key, so the query encodes
+    10	  and decodes it; the use case passes the cursor on as it came.
+    11	
+    12	Every list has a hard upper limit. A cursor a decoder cannot read — a wrong alphabet or length, a key of another
+    13	composition, a value the store does not hold — is refused with ``InvalidCursorError``, never by the schema of the query
+    14	parameter: a client has one code to act on. A cursor is not signed: one that reads as a position is taken as one, also
+    15	when it came from another list with the same key composition.
+    16	"""
+    17	
+    18	import base64
+    19	import binascii
+    20	import json
+    21	import re
+    22	import uuid
+    23	from collections.abc import Callable, Mapping, Sequence
+    24	from dataclasses import dataclass
+    25	from datetime import datetime
+    26	from decimal import Decimal, InvalidOperation
+    27	from typing import Final, cast
+    28	
+    29	from kit.errors import ValidationFailedError
+    30	
+    31	DEFAULT_PAGE_SIZE: Final = 20
+    32	MAX_PAGE_SIZE: Final = 100
+    33	# What ``encode_cursor`` produces: 16 id bytes in URL-safe base64 without padding — always 22 characters.
+    34	# ``decode_cursor`` refuses anything else before decoding it.
+    35	CURSOR_PATTERN: Final = r"^[A-Za-z0-9_-]{22}$"
+    36	# The longest key a service keeps in a cursor is a name of 100 characters: JSON escapes a character into at most six
+    37	# bytes, so the whole cursor stays under ~900 characters of base64. A cursor the system made must always pass the
+    38	# pattern ``decode_key_cursor`` checks. The bound is also what keeps the JSON parser safe: a document nested some
+    39	# hundred thousand levels deep raises ``RecursionError``, not ``ValueError``.
+    40	KEY_CURSOR_MAX: Final = 1024
+    41	KEY_CURSOR_PATTERN: Final = rf"^[A-Za-z0-9_-]{{22,{KEY_CURSOR_MAX}}}$"
+    42	
+    43	type KeyValue = int | str | Decimal | datetime | uuid.UUID
+    44	
+    45	# What PostgreSQL holds, so what a key the system made can carry: a query binds the values of a cursor straight into
+    46	# its SQL, and a value out of the store's range fails the statement (500) instead of refusing the cursor. An integer
+    47	# key is an ``integer`` column (``literal(int)`` binds as one) — a wider key needs a wider bound here first; a number
+    48	# is a ``numeric`` (up to 131072 digits before the point, 16383 after); text is UTF-8 without NUL — a lone surrogate,
+    49	# which JSON can carry, has no UTF-8 form.
+    50	_INTEGER_MIN: Final = -(2**31)
+    51	_INTEGER_MAX: Final = 2**31 - 1
+    52	_NUMERIC_DIGITS_BEFORE: Final = 131_072
+    53	_NUMERIC_DIGITS_AFTER: Final = 16_383
+    54	_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+    55	
+    56	
+    57	class InvalidCursorError(ValidationFailedError):
+    58	    code = "invalid_cursor"
+    59	    default_message = "Некорректный курсор страницы"
+    60	
+    61	
+    62	def _check_limit(limit: int) -> None:
+    63	    if not 1 <= limit <= MAX_PAGE_SIZE:
+    64	        raise ValidationFailedError(extra={"limit": f"от 1 до {MAX_PAGE_SIZE}"})
+    65	
+    66	
+    67	@dataclass(frozen=True, slots=True)
+    68	class PageRequest:
+    69	    limit: int = DEFAULT_PAGE_SIZE
+    70	    after: uuid.UUID | None = None
+    71	
+    72	    def __post_init__(self) -> None:
+    73	        _check_limit(self.limit)
+    74	
+    75	
+    76	@dataclass(frozen=True, slots=True)
+    77	class KeyPageRequest:
+    78	    """A page of a list with its own order: ``cursor`` stays as the client sent it until the query decodes it."""
+    79	
+    80	    limit: int = DEFAULT_PAGE_SIZE
+    81	    cursor: str | None = None
+    82	
+    83	    def __post_init__(self) -> None:
+    84	        _check_limit(self.limit)
+    85	
+    86	
+    87	@dataclass(frozen=True, slots=True)
+    88	class CursorPage[T]:
+    89	    items: list[T]
+    90	    next_cursor: str | None
+    91	
+    92	
+    93	def _to_base64(raw: bytes) -> str:
+    94	    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    95	
+    96	
+    97	def _from_base64(cursor: str) -> bytes:
+    98	    return base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+    99	
+   100	
+   101	def _ensure_format(cursor: str, pattern: str) -> None:
+   102	    """Refuse a cursor of a wrong alphabet or length before anything decodes it."""
+   103	    if re.fullmatch(pattern, cursor) is None:
+   104	        raise InvalidCursorError
+   105	
+   106	
+   107	def encode_cursor(last_id: uuid.UUID) -> str:
+   108	    return _to_base64(last_id.bytes)
+   109	
+   110	
+   111	def decode_cursor(cursor: str) -> uuid.UUID:
+   112	    _ensure_format(cursor, CURSOR_PATTERN)
+   113	    try:
+   114	        return uuid.UUID(bytes=_from_base64(cursor))
+   115	    except (binascii.Error, ValueError) as exc:
+   116	        raise InvalidCursorError from exc
+   117	
+   118	
+   119	def page_from_rows[T](rows: list[T], request: PageRequest, id_of: Callable[[T], uuid.UUID]) -> CursorPage[T]:
+   120	    """Build a page from ``limit + 1`` fetched rows: the extra row only proves that a next page exists."""
+   121	    items = rows[: request.limit]
+   122	    has_more = len(rows) > request.limit
+   123	    return CursorPage(items=items, next_cursor=encode_cursor(id_of(items[-1])) if has_more else None)
+   124	
+   125	
+   126	def _held(value: KeyValue) -> bool:
+   127	    """Whether the store holds the value as it is: the bounds of ``integer`` and ``numeric``, UTF-8 text without NUL."""
+   128	    match value:
+   129	        case int():
+   130	            return _INTEGER_MIN <= value <= _INTEGER_MAX
+   131	        case str():
+   132	            return "\x00" not in value and _SURROGATE.search(value) is None
+   133	        case Decimal():
+   134	            if not value.is_finite():
+   135	                return False
+   136	            exponent = cast("int", value.as_tuple().exponent)
+   137	            return exponent >= -_NUMERIC_DIGITS_AFTER and value.adjusted() < _NUMERIC_DIGITS_BEFORE
+   138	        case _:
+   139	            return True
+   140	
+   141	
+   142	def _plain(value: KeyValue) -> int | str:
+   143	    """A key value as JSON keeps it: an integer as a number, everything else as text that gives the value back."""
+   144	    match value:
+   145	        case bool():
+   146	            msg = "a cursor key holds no booleans"
+   147	            raise TypeError(msg)
+   148	        case _ if not _held(value):
+   149	            msg = "a cursor key holds only values the store holds"
+   150	            raise TypeError(msg)
+   151	        case int() | str():
+   152	            return value
+   153	        case datetime() if value.tzinfo is None:
+   154	            msg = "a cursor key holds only zone-aware moments"
+   155	            raise TypeError(msg)
+   156	        case datetime():
+   157	            return value.isoformat()
+   158	        case Decimal() | uuid.UUID():
+   159	            return str(value)
+   160	
+   161	
+   162	def _moment(plain: str) -> datetime:
+   163	    moment = datetime.fromisoformat(plain)
+   164	    if moment.tzinfo is None:
+   165	        raise InvalidCursorError
+   166	    return moment
+   167	
+   168	
+   169	def _number(plain: str) -> Decimal:
+   170	    number = Decimal(plain)
+   171	    if not number.is_finite():
+   172	        raise InvalidCursorError
+   173	    return number
+   174	
+   175	
+   176	# How a value kept as text comes back; an integer is kept as a JSON number and read apart.
+   177	_FROM_TEXT: Final[Mapping[type[KeyValue], Callable[[str], KeyValue]]] = {
+   178	    str: str,
+   179	    datetime: _moment,
+   180	    Decimal: _number,
+   181	    uuid.UUID: uuid.UUID,
+   182	}
+   183	
+   184	
+   185	def _restored(plain: object, kind: type[KeyValue]) -> KeyValue:
+   186	    """The value of the given kind back from JSON; anything else is not a cursor the system made."""
+   187	    if kind is int:
+   188	        if isinstance(plain, int) and not isinstance(plain, bool) and _held(plain):
+   189	            return plain
+   190	        raise InvalidCursorError
+   191	    if not isinstance(plain, str):
+   192	        raise InvalidCursorError
+   193	    try:
+   194	        value = _FROM_TEXT[kind](plain)
+   195	    except (ValueError, InvalidOperation) as exc:
+   196	        raise InvalidCursorError from exc
+   197	    if not _held(value):
+   198	        raise InvalidCursorError
+   199	    return value
+   200	
+   201	
+   202	def _last_id(plain: object) -> uuid.UUID:
+   203	    if not isinstance(plain, str):
+   204	        raise InvalidCursorError
+   205	    try:
+   206	        return uuid.UUID(plain)
+   207	    except ValueError as exc:
+   208	        raise InvalidCursorError from exc
+   209	
+   210	
+   211	def encode_key_cursor(values: Sequence[KeyValue], last_id: uuid.UUID) -> str:
+   212	    """The position after a row: the values of the order key and the id, as compact JSON in URL-safe base64."""
+   213	    document = json.dumps([*map(_plain, values), str(last_id)], ensure_ascii=False, separators=(",", ":"))
+   214	    return _to_base64(document.encode())
+   215	
+   216	
+   217	def decode_key_cursor(cursor: str, kinds: Sequence[type[KeyValue]]) -> tuple[tuple[KeyValue, ...], uuid.UUID]:
+   218	    """The values of the order key, of the given kinds, and the id; what does not read as such a key is refused."""
+   219	    _ensure_format(cursor, KEY_CURSOR_PATTERN)
+   220	    try:
+   221	        document: object = json.loads(_from_base64(cursor).decode())
+   222	    except (binascii.Error, UnicodeDecodeError, ValueError) as exc:
+   223	        raise InvalidCursorError from exc
+   224	    if not isinstance(document, list):
+   225	        raise InvalidCursorError
+   226	    parts = cast("list[object]", document)
+   227	    if len(parts) != len(kinds) + 1:
+   228	        raise InvalidCursorError
+   229	    *plain, last = parts
+   230	    values = tuple(_restored(value, kind) for value, kind in zip(plain, kinds, strict=True))
+   231	    return values, _last_id(last)
+   232	
+   233	
+   234	def key_page_from_rows[T](
+   235	    rows: list[T], request: KeyPageRequest, key_of: Callable[[T], tuple[Sequence[KeyValue], uuid.UUID]]
+   236	) -> CursorPage[T]:
+   237	    """Build a page from ``limit + 1`` fetched rows; the cursor is the position after the last item shown."""
+   238	    items = rows[: request.limit]
+   239	    if len(rows) <= request.limit:
+   240	        return CursorPage(items=items, next_cursor=None)
+   241	    return CursorPage(items=items, next_cursor=encode_key_cursor(*key_of(items[-1])))
+=== errors.py
+     1	"""Error hierarchy shared by every layer.
+     2	
+     3	Pure Python on purpose: the domain raises these errors, so the module must not know about HTTP.
+     4	Each concrete error declares a stable machine ``code`` (the API contract) and a Russian ``default_message``
+     5	(text for people; clients localize by ``code``). The HTTP status is assigned by category in ``kit.http.errors``,
+     6	looked up along the exception MRO, so a new subclass is never left without a mapping.
+     7	"""
+     8	
+     9	from collections.abc import Mapping
+    10	from typing import ClassVar
+    11	
+    12	
+    13	class AppError(Exception):
+    14	    """Base of every expected error. Unexpected exceptions are not subclasses and end up as 500."""
+    15	
+    16	    code: ClassVar[str] = "error"
+    17	    default_message: ClassVar[str] = "Ошибка обработки запроса"
+    18	
+    19	    def __init__(self, message: str | None = None, *, extra: Mapping[str, object] | None = None) -> None:
+    20	        self.message = message or self.default_message
+    21	        self.extra: Mapping[str, object] = extra or {}
+    22	        super().__init__(self.message)
+    23	
+    24	
+    25	class NotFoundError(AppError):
+    26	    """The resource does not exist or is not visible to the actor (both look the same from outside)."""
+    27	
+    28	    code = "not_found"
+    29	    default_message = "Объект не найден"
+    30	
+    31	
+    32	class ConflictError(AppError):
+    33	    """The request collides with current state: a unique value is taken or the state changed concurrently."""
+    34	
+    35	    code = "conflict"
+    36	    default_message = "Конфликт с текущим состоянием"
+    37	
+    38	
+    39	class RuleViolationError(AppError):
+    40	    """The request is well-formed, but a business rule forbids it in the current state."""
+    41	
+    42	    code = "rule_violation"
+    43	    default_message = "Действие запрещено правилами"
+    44	
+    45	
+    46	class ValidationFailedError(AppError):
+    47	    """Input is malformed. Raised by the presentation layer; ``extra["errors"]`` lists every problem."""
+    48	
+    49	    code = "validation_failed"
+    50	    default_message = "Некорректные данные запроса"
+    51	
+    52	
+    53	class UnauthenticatedError(AppError):
+    54	    """No credentials, broken credentials, or the account is revoked."""
+    55	
+    56	    code = "unauthenticated"
+    57	    default_message = "Требуется авторизация"
+    58	
+    59	
+    60	class ForbiddenError(AppError):
+    61	    """The actor is known but the role does not allow the action."""
+    62	
+    63	    code = "forbidden"
+    64	    default_message = "Недостаточно прав"
+    65	
+    66	
+    67	class TooManyRequestsError(AppError):
+    68	    """The actor asks too often; the same request is taken after ``retry_after_s`` seconds (also in ``extra``)."""
+    69	
+    70	    code = "too_many_requests"
+    71	    default_message = "Слишком много запросов, повторите позже"
+    72	
+    73	    def __init__(
+    74	        self, message: str | None = None, *, retry_after_s: int, extra: Mapping[str, object] | None = None
+    75	    ) -> None:
+    76	        super().__init__(message, extra={**(extra or {}), "retry_after_s": retry_after_s})
+    77	        self.retry_after_s = retry_after_s
+    78	
+    79	
+    80	class UnavailableError(AppError):
+    81	    """Nothing is wrong with the request, but it cannot be served right now; the same request may succeed later."""
+    82	
+    83	    code = "unavailable"
+    84	    default_message = "Сервис временно недоступен, повторите запрос"
+    85	    # Seconds the client waits before repeating the same request.
+    86	    retry_after_s: ClassVar[int] = 1
+    87	
+    88	
+    89	class BusyError(UnavailableError):
+    90	    """Another transaction holds the rows this one needs: past the store's lock limit, or in a deadlock the store broke.
+    91	
+    92	    Nothing was saved; the same request may succeed once the other transaction ends.
+    93	    """
+    94	
+    95	    code = "busy"
+    96	    default_message = "Объект занят другим запросом, повторите"
+=== http/errors.py
+     1	"""One error contract for every response that is not a success.
+     2	
+     3	Body: ``{"code": str, "message": str, "extra": {...}}``. ``code`` is the stable contract, ``message`` is Russian text
+     4	for people. Domain/application errors get their status by category, found along the MRO, so a new subclass is
+     5	mapped automatically. Framework errors (unknown route, wrong method, invalid input) are normalized to the same body.
+     6	"""
+     7	
+     8	import re
+     9	from collections.abc import Mapping
+    10	from functools import cache
+    11	from typing import Any, Final
+    12	
+    13	from fastapi import FastAPI, Request
+    14	from fastapi.exceptions import RequestValidationError
+    15	from fastapi.responses import JSONResponse
+    16	from fastapi.routing import iter_route_contexts
+    17	from pydantic import BaseModel, Field
+    18	from starlette.exceptions import HTTPException as StarletteHTTPException
+    19	from starlette.routing import compile_path
+    20	
+    21	from kit.errors import (
+    22	    AppError,
+    23	    ConflictError,
+    24	    ForbiddenError,
+    25	    NotFoundError,
+    26	    RuleViolationError,
+    27	    TooManyRequestsError,
+    28	    UnauthenticatedError,
+    29	    UnavailableError,
+    30	    ValidationFailedError,
+    31	)
+    32	
+    33	STATUS_BY_CATEGORY: Final[Mapping[type[AppError], int]] = {
+    34	    NotFoundError: 404,
+    35	    ConflictError: 409,
+    36	    RuleViolationError: 422,
+    37	    ValidationFailedError: 422,
+    38	    UnauthenticatedError: 401,
+    39	    ForbiddenError: 403,
+    40	    TooManyRequestsError: 429,
+    41	    UnavailableError: 503,
+    42	    AppError: 400,
+    43	}
+    44	PAYLOAD_TOO_LARGE_CODE: Final = "payload_too_large"
+    45	
+    46	
+    47	class ErrorBody(BaseModel):
+    48	    code: str = Field(description="Стабильный машинный код ошибки — контракт для клиента")
+    49	    message: str = Field(description="Текст для человека на русском; клиент локализует по code")
+    50	    extra: dict[str, Any] = Field(default_factory=dict[str, Any])
+    51	
+    52	
+    53	class RequestBodyTooLargeError(StarletteHTTPException):
+    54	    """The request body ran past the service's limit while it was being read.
+    55	
+    56	    An ``HTTPException`` on purpose: FastAPI re-raises only that kind from the read of a body, anything else becomes
+    57	    its bare 400.
+    58	    """
+    59	
+    60	    def __init__(self, max_bytes: int) -> None:
+    61	        super().__init__(status_code=413)
+    62	        self.max_bytes = max_bytes
+    63	
+    64	
+    65	def status_for(error_type: type[AppError]) -> int:
+    66	    return next(STATUS_BY_CATEGORY[cls] for cls in error_type.__mro__ if cls in STATUS_BY_CATEGORY)
+    67	
+    68	
+    69	def error_response(
+    70	    status: int,
+    71	    code: str,
+    72	    message: str,
+    73	    extra: Mapping[str, object] | None = None,
+    74	    headers: Mapping[str, str] | None = None,
+    75	) -> JSONResponse:
+    76	    body = ErrorBody(code=code, message=message, extra=dict(extra or {}))
+    77	    return JSONResponse(body.model_dump(mode="json"), status_code=status, headers=dict(headers or {}))
+    78	
+    79	
+    80	def body_too_large_response(max_bytes: int) -> JSONResponse:
+    81	    return error_response(413, PAYLOAD_TOO_LARGE_CODE, "Тело запроса слишком большое", {"max_bytes": max_bytes})
+    82	
+    83	
+    84	async def _body_too_large(_: Request, exc: Exception) -> JSONResponse:
+    85	    assert isinstance(exc, RequestBodyTooLargeError)  # noqa: S101 - registered for RequestBodyTooLargeError only
+    86	    return body_too_large_response(exc.max_bytes)
+    87	
+    88	
+    89	async def _app_error(_: Request, exc: Exception) -> JSONResponse:
+    90	    assert isinstance(exc, AppError)  # noqa: S101 - registered for AppError only
+    91	    status = status_for(type(exc))
+    92	    headers: dict[str, str] = {}
+    93	    if status == 401:  # noqa: PLR2004
+    94	        headers["WWW-Authenticate"] = "Bearer"
+    95	    if isinstance(exc, TooManyRequestsError):
+    96	        headers["Retry-After"] = str(exc.retry_after_s)
+    97	    if isinstance(exc, UnavailableError):
+    98	        # The request was fine and nothing was saved: the client repeats the same request after this many seconds.
+    99	        headers["Retry-After"] = str(exc.retry_after_s)
+   100	    return error_response(status, exc.code, exc.message, exc.extra, headers)
+   101	
+   102	
+   103	async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
+   104	    assert isinstance(exc, RequestValidationError)  # noqa: S101 - registered for RequestValidationError only
+   105	    # Every problem, not the first; only JSON-safe keys (``ctx`` may carry exception objects).
+   106	    problems = [
+   107	        {"loc": list(error.get("loc", ())), "msg": error.get("msg", ""), "type": error.get("type", "")}
+   108	        for error in exc.errors()
+   109	    ]
+   110	    return error_response(
+   111	        422,
+   112	        ValidationFailedError.code,
+   113	        ValidationFailedError.default_message,
+   114	        {"errors": problems},
+   115	    )
+   116	
+   117	
+   118	@cache
+   119	def _route_methods(app: FastAPI) -> tuple[tuple[re.Pattern[str], frozenset[str]], ...]:
+   120	    """Final routes of the app as (path regex, methods), built once on the first 405.
+   121	
+   122	    FastAPI >= 0.137 keeps included routers as a tree, so ``app.routes`` is not a flat list. ``iter_route_contexts``
+   123	    is what ``get_openapi`` uses to flatten it; it is not documented, so this is the only place that touches it.
+   124	    """
+   125	    return tuple(
+   126	        (compile_path(context.path)[0], frozenset(context.methods))
+   127	        for context in iter_route_contexts(app.routes)
+   128	        if context.methods and context.path
+   129	    )
+   130	
+   131	
+   132	def _allowed_methods(request: Request) -> list[str]:
+   133	    """All methods of the path.
+   134	
+   135	    Starlette and FastAPI report only the first partially matched route, so GET and POST declared by separate
+   136	    decorators would advertise just one of them.
+   137	    """
+   138	    path = request.scope["path"]
+   139	    app: FastAPI = request.app
+   140	    return sorted({method for regex, methods in _route_methods(app) if regex.match(path) for method in methods})
+   141	
+   142	
+   143	async def _http_error(request: Request, exc: Exception) -> JSONResponse:
+   144	    assert isinstance(exc, StarletteHTTPException)  # noqa: S101 - registered for HTTPException only
+   145	    if exc.status_code == 404:  # noqa: PLR2004
+   146	        return error_response(404, "route_not_found", "Адрес не найден")
+   147	    if exc.status_code == 405:  # noqa: PLR2004
+   148	        allowed = _allowed_methods(request)
+   149	        return error_response(
+   150	            405,
+   151	            "method_not_allowed",
+   152	            "Метод не поддерживается",
+   153	            {"allowed": allowed},
+   154	            {"Allow": ", ".join(allowed)},
+   155	        )
+   156	    if exc.status_code == 400:  # noqa: PLR2004
+   157	        # FastAPI gives up on a body it cannot decode (not UTF-8) with a bare 400 — malformed input like any other,
+   158	        # so it gets the validation contract every route documents, not a status no route declares.
+   159	        return error_response(
+   160	            422,
+   161	            ValidationFailedError.code,
+   162	            ValidationFailedError.default_message,
+   163	            {"errors": [{"loc": ["body"], "msg": str(exc.detail), "type": "body_unreadable"}]},
+   164	        )
+   165	    return error_response(exc.status_code, f"http_{exc.status_code}", str(exc.detail), headers=exc.headers)
+   166	
+   167	
+   168	def install_error_handlers(app: FastAPI) -> None:
+   169	    app.add_exception_handler(AppError, _app_error)
+   170	    app.add_exception_handler(RequestValidationError, _validation_error)
+   171	    app.add_exception_handler(StarletteHTTPException, _http_error)
+   172	    # Starlette looks a handler up along the MRO, so this one wins over the HTTPException handler above.
+   173	    app.add_exception_handler(RequestBodyTooLargeError, _body_too_large)
+   174	
+   175	
+   176	def error_responses(*errors: type[AppError]) -> dict[int | str, dict[str, Any]]:
+   177	    """``responses=`` for a route, generated from the errors its use case can raise.
+   178	
+   179	    Validation (422) is always listed: every route with input can fail it, and the client must see the shape.
+   180	    """
+   181	    codes_by_status: dict[int, list[str]] = {422: [ValidationFailedError.code]}
+   182	    for error in errors:
+   183	        codes_by_status.setdefault(status_for(error), []).append(error.code)
+   184	    return {
+   185	        status: {"model": ErrorBody, "description": "Коды: " + ", ".join(sorted(set(codes)))}
+   186	        for status, codes in sorted(codes_by_status.items())
+   187	    }
+=== http/paging.py
+     1	"""Query parameters of a cursor page — the same ``limit`` and ``cursor`` on every list of every service.
+     2	
+     3	``cursor`` declares no pattern and no length: the schema would answer ``validation_failed``, while every unusable
+     4	cursor is ``invalid_cursor``, refused by the decoder (``kit.pagination``). An empty ``cursor`` is no cursor: the
+     5	first page (D-0014) — a client passing the first page's ``next_cursor`` on as an empty value starts the list.
+     6	"""
+     7	
+     8	from typing import Annotated
+     9	
+    10	from fastapi import Query
+    11	
+    12	from kit.pagination import DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE, KeyPageRequest, PageRequest, decode_cursor
+    13	
+    14	
+    15	def page_request(
+    16	    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    17	    cursor: Annotated[str | None, Query()] = None,
+    18	) -> PageRequest:
+    19	    """FastAPI dependency of a list ordered by id: ``page: Annotated[PageRequest, Depends(page_request)]``."""
+    20	    return PageRequest(limit=limit, after=decode_cursor(cursor) if cursor else None)
+    21	
+    22	
+    23	def key_page_request(
+    24	    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
+    25	    cursor: Annotated[str | None, Query()] = None,
+    26	) -> KeyPageRequest:
+    27	    """FastAPI dependency of a list with its own order; the query of the list decodes the cursor by its key."""
+    28	    return KeyPageRequest(limit=limit, cursor=cursor or None)

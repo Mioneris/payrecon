@@ -1,0 +1,1 @@
+{"agentType":"web-fetch","isBuiltIn":true,"description":"Read Stripe and Standard Webhooks","toolUseId":"toolu_01Ldya6E4TncJJCjWja2Atmm","spawnDepth":1,"requestShape":"foreground","requestNonInteractive":false,"model":"claude-sonnet-5-5","modelNotNamed":true,"pickedEffortModel":"claude-opus-5-5","finished":true}

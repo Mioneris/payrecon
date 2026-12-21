@@ -1,0 +1,273 @@
+# Фронтенд: SPA покупателя
+
+Одностраничное приложение магазина в `frontend/`: Vite 8, React 19, TypeScript, React Router (declarative mode).
+UI-библиотеки нет, вид — свой CSS. Покупатель входит, покупает товар, оплачивает заказ из баланса, смотрит историю счёта и
+пополняет баланс тестовой картой.
+
+## Страницы
+
+| Адрес | Что на ней | Ручки |
+|---|---|---|
+| `/login` | список demo-покупателей; клик — вход без пароля | `GET /api/shop/v1/demo/customers`, `POST /api/shop/v1/demo/login` |
+| `/catalog` | товары с ценой; «Купить» создаёт заказ и сразу оплачивает его с баланса | `GET /products`, `POST /orders`, `POST /orders/{id}/pay` |
+| `/orders` | заказы страницами по 20 («назад / вперёд», всего); у неоплаченного — «Оплатить» | `GET /orders?limit&offset`, `POST /orders/{id}/pay` |
+| `/history` | остаток «Доступно» и лента движений по счёту страницами по 20, новые сверху: дата, причина, сумма со знаком, остаток после | `GET /api/shop/v1/account`, `GET /account/ledger?limit&offset` |
+| `/top-up` | сумма → платёж у оператора → форма тестовой карты → статус «у оператора» | `POST /dev/paymock/payments` (dev), `POST /api/paymock/v1/payments/{id}/confirm` |
+
+Шапка на всех страницах, кроме входа: имя покупателя, баланс (`GET /api/shop/v1/account`, обновляется после
+оплаты) и «Выход».
+
+**Исходы оплаты** заказа:
+
+- `200`, заказ `paid` — «Оплачено», баланс в шапке обновлён;
+- `422 insufficient_funds` — «Не хватает денег: нужно X, на балансе Y» (суммы из `extra`) и ссылка на пополнение;
+- `503 busy` или `overloaded` — «Счёт занят» и кнопка «Повторить». Повтор безопасен: оплата идемпотентна по заказу.
+
+**Статус «у оператора»** после подтверждения картой:
+
+| Ответ `paymock` | Текст |
+|---|---|
+| `200`, `succeeded` | Оплачено, карта •••• 4242 |
+| `200`, `failed` | Отказ: причина по `failure_code` (карта отклонена, недостаточно средств) |
+| `409 payment_expired`; `409 payment_status_conflict` со `status: expired` | Срок оплаты истёк |
+| `409 payment_status_conflict` | Платёж уже завершён: повторное подтверждение отклонено |
+| `422 card_not_supported` | Не тестовая карта •••• last4 — форма остаётся, можно ввести другой номер |
+
+**История.** «Доступно» — `balance` счёта: холдов и резервов в домене нет. Остаток перечитывается при входе на
+страницу, чтобы он и лента были из одного момента. Причина строки — по `kind`: `order_debit` — «Оплата заказа
+№<последние 8 символов id>» со ссылкой на `/orders`, `topup_credit` — «Пополнение» (статус пополнения и пометка
+«восстановлено сверкой» — 5.3). Сумма приходит со знаком (`-80.00` — списание, `100.00` — зачисление) и выводится
+как есть, без арифметики на клиенте. Статусы заказов — на `/orders`, история ссылается туда. Название товара в
+строке не показывается: оно стоило бы запроса заказа на каждую проводку (N+1).
+
+Строка «на балансе» — «подключается в 5.3»: зачисление пополнения в магазине появится с приёмом вебхука (4.1).
+
+## Запуск в разработке
+
+Нужен Node 22 (`frontend/.nvmrc`, `engines.node >=22.22`) и npm.
+
+```bash
+docker compose up -d --build --wait     # shop на :8000, paymock на :8001, контейнер SPA на :8080
+cd frontend
+npm ci
+npm run dev                             # http://localhost:5173
+```
+
+Браузер ходит только на origin Vite: `vite.config.ts` проксирует `/api/shop` и `/api/paymock` на API без rewrite.
+CORS на бэкенде выключен, и он не нужен. Цели прокси задаются в `frontend/.env.local` (шаблон — `frontend/.env.example`):
+
+| Переменная | По умолчанию | Зачем |
+|---|---|---|
+| `SHOP_API_URL` | `http://localhost:8000` | цель прокси `/api/shop` и источник `gen:api` |
+| `PAYMOCK_API_URL` | `http://localhost:8001` | цель прокси `/api/paymock`, dev-маршрута и `gen:api` |
+| `PAYMOCK_MERCHANT_API_KEY` | `sk_test_payrecon_dev` | ключ магазина для dev-маршрута создания платежа |
+
+У переменных нет префикса `VITE_`, поэтому в клиентский бандл они не попадают.
+
+**Свой стенд дорожки B** (D-0028) — отдельный compose-проект, не мешает dev-compose основного каталога:
+`docker-compose.local.yml` (вне git) задаёт теги `:lane-b` и порты postgres 15491, shop 18491, paymock 18492,
+frontend 18490.
+
+```bash
+docker compose -p payrecon-lane-b -f docker-compose.yml -f docker-compose.local.yml up -d --build --wait
+printf 'SHOP_API_URL=http://localhost:18491\nPAYMOCK_API_URL=http://localhost:18492\n' > frontend/.env.local
+```
+
+## Сборка и проверки
+
+```bash
+npm run build     # tsc -b (строгий tsconfig.app.json) и vite build в dist/
+npm run lint      # Oxlint, правила хуков React — ошибки (.oxlintrc.json)
+npm run preview   # prod-сборка с тем же прокси API, без dev-маршрута
+```
+
+Тестов фронта нет (D-0006): проверки — сборка, линт и сценарий руками. После сборки ключа магазина в бандле
+быть не должно: `grep -r sk_test frontend/dist` пуст.
+
+## Контейнер
+
+`docker compose up` поднимает сервис `frontend` последним: после того как `shop-api` и `paymock-api` стали healthy.
+`up --wait` ждёт и его healthcheck (`wget` по `/`). SPA открывается на `http://localhost:8080`.
+
+- **Образ** — `frontend/Dockerfile`: stage `node:22-alpine` (`npm ci`, `npm run build`) и раздача
+  `nginxinc/nginx-unprivileged:1.30.5-alpine` от uid 101 на порту 8080. Базы меняются через `--build-arg NODE_IMAGE`,
+  `NGINX_IMAGE`. `frontend/.dockerignore` не пускает в контекст `node_modules`, `dist` и `.env*`; корневой
+  `.dockerignore` не пускает `frontend/` в контекст образов сервисов.
+- **nginx** (`frontend/nginx.conf`) — один origin: `/api/shop/` → `shop-api:8000`, `/api/paymock/` →
+  `paymock-api:8000`, путь уходит как есть (сервисы сами слушают свои префиксы). Цели заданы переменными и
+  резолвятся через DNS Docker (`resolver 127.0.0.11`): nginx стартует без API и переживает пересоздание
+  контейнера API. Со статическим `proxy_pass` он держал бы адрес со старта и отдавал 502. `Authorization`
+  проходит как есть, своего nginx не добавляет.
+- **Маршруты SPA** — `try_files $uri /index.html`: перезагрузка на `/history` или `/orders?offset=20` отдаёт
+  страницу, а не 404. `index.html` — `Cache-Control: no-cache`, `/assets/*` (имена с хешем) — `max-age` год,
+  `immutable`.
+- **Переменные compose**: `PUBLISH_FRONTEND_PORT` (по умолчанию 8080) — опубликованный порт, `IMAGE_TAG` — тег образа
+  `payrecon-frontend`, как у сервисов. Параллельный стенд задаёт свой `PUBLISH_FRONTEND_PORT`, иначе займёт 8080.
+- **Пополнение в контейнере.** Это prod-сборка: dev-маршрута `/dev/paymock/payments` нет ни в бандле, ни в nginx.
+  На `/top-up` виден шаг «1. Сумма» с выключенной кнопкой «Создать платёж — подключается в 5.3», шагов «Карта» и
+  «Статус» нет. Ключ магазина живёт только в окружении `paymock-api`, в образе его нет:
+  `docker compose exec frontend grep -r sk_test /usr/share/nginx/html` пуст. Сквозной путь картой — в `npm run dev`.
+- Ручки `paymock` открыты на порту фронта целиком. Поверхность та же, что у опубликованного `paymock-api`: ручки
+  мерчанта требуют ключ.
+
+## CI
+
+`.github/workflows/frontend.yml` запускается на push в `main`, на pull request и вручную, если менялись `frontend/**`
+или сам workflow. Шаги: `npm ci`, `npm run lint`, `npm run build`, проверка «ключа магазина в `dist` нет»
+(`grep -r sk_test dist` падает при находке), `docker build` образа без пуша. Node — из `frontend/.nvmrc`. Кэш npm
+задан явно (`cache: npm`, `cache-dependency-path: frontend/package-lock.json`): в `package.json` нет
+`packageManager`, и автокэш `setup-node` не включается. Локально — те же команды из `frontend/`.
+
+
+# Система
+
+Что это за система, из каких частей, какие механизмы их связывают и где границы. Без чисел и состава на дату:
+меняющееся — в реестрах и `open-issues.md`.
+
+Магазин принимает пополнения баланса от платёжного оператора вебхуками, сверяет их с оператором и оплачивает
+заказы из баланса. Оператор в этой системе — собственный мок. Состав процессов на дату здесь не ведётся: он виден по
+`services/` и `docker-compose.yml`.
+
+## Цели
+
+Баланс покупателя сходится с оператором: каждое успешное пополнение зачисляется ровно один раз, даже если вебхук
+потерялся, задержался или пришёл повторно.
+
+## Части
+
+| Часть | Отвечает за | Правила |
+|---|---|---|
+| shop (`services/shop`, схема `shop`) | покупатели, каталог, заказы, баланс, пополнения, приём вебхуков, сверка | → knowledge/roadmap.md § Сущности shop (схема `shop`) — сущности и инварианты I1–I4 |
+| paymock (`services/paymock`, схема `paymock`) | мок платёжного оператора: платежи, подтверждение картой, лента событий, доставка вебхуков, сбои | → knowledge/roadmap.md § Сущности paymock (схема `paymock`) — сущности и статусы |
+| frontend (`frontend/`) | SPA покупателя: вход, каталог, заказы и оплата из баланса, история счёта, пополнение тестовой картой; в compose — контейнер nginx | `docs/frontend.md` репо — страницы, запуск, ограничения |
+| kit (`packages/kit`) | общая инфраструктура: HTTP-приложение и health, БД и миграции, DI, логирование | → `~/.claude/architecture/canon/INDEX.md` |
+
+## Механизмы
+
+- Один образ на сервис, роль процесса — первый аргумент `python -m <svc> <role>`; набор ролей у каждого сервиса
+  свой ([[D-0004]]).
+- Одна БД PostgreSQL, своя схема у каждого сервиса. Миграции схемы выполняет одноразовый процесс до старта
+  `api`. Схему и `alembic_version` в ней создаёт кит (`kit.db.migrations.run_migrations`).
+- `ready` сервиса проверяет только то, без чего его API не работает; сейчас это PostgreSQL. NATS нужен фоновым
+  ролям, API в него не публикует.
+- Вход в shop — demo ([[D-0005]]): `POST /api/shop/v1/demo/login` выдаёт JWT (EdDSA) любому покупателю сида. Ключ
+  подписи генерирует роль `api` в памяти при старте ([[D-0013]]): рестарт `api` обесценивает токены, реплика одна.
+  Проверяет токен тот же процесс (`kit.auth` с `NoRevocations`: отзыва нет), Redis не нужен.
+- Граница владельца — в `WHERE` той же выборки (`Scope.owned_by`): чужой заказ отвечает 404, как несуществующий.
+  Сумму заказа берёт сервер из каталога; клиент передаёт только товар ([[D-0008]]).
+- Покупатели, их счета и каталог — ревизия данных (сид) после ревизии структуры; ручек управления ими нет.
+- Баланс — лента проводок `ledger_entries` (только вставка, сумма со знаком, [[D-0015]]): баланс счёта равен сумме
+  его проводок (I1). Оплата заказа и зачисление пополнения меняют баланс под `FOR NO KEY UPDATE` строки счёта, оплата
+  затем блокирует заказ — порядок всегда «счёт → заказ». Оплата идемпотентна по заказу, зачисление — по `top_up_id`
+  (`ON CONFLICT DO NOTHING`); блокировка дольше `lock_timeout` — 503 `busy`. Событий и outbox нет ([[D-0004]]).
+- Пополнение (4.1): `POST /top-ups` с `Idempotency-Key` — Tx1 пишет `created` (`ON CONFLICT` по ключу покупателя),
+  затем вне транзакции `create_payment` у оператора с ключом и ссылкой = id пополнения, Tx2 — `pending` с платежом.
+  Сбой оператора — 503 `operator_unavailable`, пополнение остаётся `created`, повтор безопасен; `client_secret` не
+  хранится, на повторе — `get_payment` ([[D-0031]]). Статус в ответе — только магазина ([[D-0010]]). Порт
+  `PaymentOperator` — по форме PaymentIntents/Events, адаптер `PaymockOperator` (APP-клиент `httpx2`, `OPERATOR_*`).
+- Приём вебхука оператора — `POST /webhooks/operator` без Bearer (`rules/webhooks.md`, [[D-0030]]): подпись над сырым
+  телом до разбора, иначе 400 и строка журнала своей транзакцией; подписанное событие — одна транзакция: inbox кита
+  (`consumer = operator-webhook`) → общий шаг расчёта `SettleTopUp` → строка `webhook_events`. `SettleTopUp` — один путь
+  для вебхука и сверки 4.2 (I4): `succeeded` лочит счёт, затем пополнение, пишет `topup_credit` (`credited_via`);
+  `failed`/`expired` лочат только пополнение; финальное — `late`, чужие сумма/платёж/ссылка — `rejected`.
+- Сверка (4.2, R3/R4) — `ReconcilePayments`, один use case для расписания (`shop-scheduler` → `shop-worker`, `every()`,
+  окно свежести) и кнопки панели (синхронно в `shop-api`, без окна, [[D-0034]]). Старт под блокировкой строки курсора
+  + частичный уникальный индекс `running` + аренда — один живой запуск; чтение ленты `GET /events` вне транзакций с
+  `курсор − overlap`; событие — своя транзакция: общий разбор `payment_report` → `SettleTopUp` с
+  `credited_via = reconciliation` и `run_id` → item. Курсор двигает только `succeeded`; `failed` — перечитать отрезок
+  (идемпотентно, I2). Inbox вебхука сверка не трогает: поздний вебхук — `late`. Панель — Bearer `SHOP_PANEL_KEY`
+  ([[D-0033]]). Воркер чистит inbox старше 14 дней ([[D-0030]]). Подробно — `docs/reconciliation.md` репо.
+- Списки — limit/offset `{items, total, limit, offset}` ([[D-0018]], `rules/pagination.md`): окно в стабильном
+  порядке и отдельный `count` с теми же условиями; границы `limit` и `offset` объявлены в схеме — нарушение 422 до
+  запроса в БД. Неизвестный query-параметр игнорируется.
+- Магазин у paymock один и задан конфигурацией, таблицы нет (B14); серверные ручки требуют `Authorization: Bearer
+  <ключ магазина>`. Создание платежа идемпотентно по `(merchant_id, Idempotency-Key)`: `ON CONFLICT DO NOTHING`, затем
+  чтение — повтор отдаёт тот же платёж, другие параметры — 409. Браузер подтверждает платёж публичной ручкой по
+  `client_secret`; неверный секрет неотличим от отсутствующего платежа (404). Отказ карты — исход `failed`, а не ошибка.
+- Лента событий paymock — только вставка. `seq` события берётся под транзакционной advisory-блокировкой ленты,
+  которая держится до commit: порядок `seq` — порядок commit, видимая лента — всегда префикс, и читатель по смещению
+  ничего не теряет ([[D-0017]]). Ожидание блокировки дольше `lock_timeout` — 503 `busy`.
+- Вебхуки paymock ([[D-0024]]): доставка — строка `webhook_deliveries`, которую пишет транзакция события вместе с
+  правилом сбоя (выбор и расход правила — под той же блокировкой ленты). Таблица — очередь: `scheduler` раз в секунду
+  ставит диспетчера, тот арендует созревшие строки одной командой (`SKIP LOCKED`) и после commit передаёт их `worker`
+  через Taskiq; воркер шлёт подписанный POST вне транзакции и пишет исход, только если доставка ждёт ту же попытку —
+  повтор задачи попытку не удваивает, потерянная передача ждёт конец аренды. Неудача HTTP — исход (пауза по
+  расписанию или `failed`), а не исключение. Сбои по заказу — правила `deliver`/`drop`/`delay` панели (ключ магазина,
+  [[D-0025]]); ручная доставка — мимо правил ([[D-0026]]). Подпись и её проверка — `kit.webhooks`, одна для отправителя
+  и получателя.
+- Истечение платежа — та же опросная схема: `scheduler` раз в 2 с запускает сверку просроченных `requires_payment`,
+  каждый истекает в своей транзакции с событием и доставкой; гонку с подтверждением решает блокировка строки
+  платежа — терминальное событие одно. `api` в NATS не ходит и вебхуков не шлёт.
+- SPA ходит к обоим API с одного origin, CORS выключен: в compose — через nginx контейнера `frontend` (резолв имён
+  сервисов на каждый запрос, переживает пересоздание API), в разработке — через прокси Vite (`/api/shop`,
+  `/api/paymock`). Слои фронта:
+  страницы → API-функции → транспорт, который разбирает `ErrorBody` в `ApiError` по `code`; типы генерирует
+  `openapi-typescript` из OpenAPI сервисов. Demo-JWT — в `sessionStorage` вкладки, любой 401 запроса с токеном
+  кончает сессию. Платёж до 5.3 создаёт dev-маршрут прокси с ключом магазина: браузер ключа не видит, в prod-сборке
+  маршрута нет.
+- Связь shop ↔ paymock — только HTTP, межсхемных ссылок нет ([[D-0009]]). Границы слоёв, независимость сервисов
+  и чистоту домена держит `lint-imports`.
+- Dev-окружение — `docker-compose.yml` корня (запуск и порты — `docs/architecture.md` репо), CI гейтов —
+  `.github/workflows/gates.yml`.
+- Проверки два слоя. Acceptance (`tests/acceptance`) — чёрный ящик против dev-compose, запускается контейнером
+  (сервис `acceptance` в профиле), на хосте нужен только Docker ([[D-0007]]); запуск, сценарии и нагрузка —
+  `docs/acceptance.md` репо. Каждый тест заводит своих покупателей SQL через psycopg ([[D-0023]]); истечение платежа
+  проверяется через второй API оператора `paymock-api-short-ttl` (TTL 2 с, в профиле `acceptance`, [[D-0022]]);
+  нагрузка — `python -m load` в профиле `load`. Параллельный стенд — `COMPOSE_PROJECT_NAME`, `IMAGE_TAG` и
+  `PUBLISH_*_PORT` (дорожка C — `payrecon-lane-c`, `.env` worktree).
+  Слой разработки — контракт `.claude/testing.yml` центра тестирования и стенд `qa/stand` (compose-проект
+  `payrecon-qa`, своя БД на tmpfs с настоящими миграциями, копия дерева через `PYTHONPATH`); `qa/` вне git.
+
+## Границы и внешние системы
+
+Внешний платёжный оператор заменён моком paymock ([[D-0009]]): он отвечает по HTTP, как внешний, и не знает кода
+shop.
+# Глоссарий
+
+Один термин — одно значение. Где в коде — символ, не путь со строкой.
+
+| Термин | Значение | Где в коде |
+|---|---|---|
+| Роль процесса | что запускает процесс сервиса из общего образа: `api`, позже `worker`, `scheduler` | `shop.__main__.Role`, `paymock.__main__.Role` |
+| Схема сервиса | схема PostgreSQL, которой владеет один сервис; другие сервисы в неё не ходят | `shop.infrastructure.persistence.base.SCHEMA` |
+| Префикс сервиса | общий путь всех HTTP-адресов сервиса, `/api/<svc>` | `shop.bootstrap.container.API_PREFIX` |
+| Готовность (ready) | процесс может обслуживать запросы: его зависимости доступны; иначе 503 с их списком | `kit.http.health.ReadinessCheck` |
+| Гейты | четыре проверки кода до слияния: ruff check, ruff format, pyright strict, import-linter | `.github/workflows/gates.yml` |
+| Покупатель | клиент магазина из демо-сида; создаётся только ревизией сида, ручки создания нет | `shop.infrastructure.persistence.models.CustomerModel` |
+| Счёт | баланс покупателя в USD, один на покупателя, не ниже нуля; создаётся вместе с покупателем с нулём; меняется только проводкой | `shop.domain.account.Account` |
+| Проводка | одно изменение баланса счёта: сумма со знаком, баланс после неё и ссылка на причину — заказ или пополнение; только вставляется | `shop.domain.ledger.LedgerEntry` |
+| Списание | проводка `order_debit`: оплата заказа из баланса, сумма отрицательная; у заказа не больше одной | `shop.domain.account.Account.debit` |
+| Зачисление | проводка `topup_credit`: пополнение на баланс, сумма положительная; у пополнения не больше одной | `shop.domain.account.Account.credit` |
+| Товар | позиция каталога с ценой больше нуля; каталог — неизменяемый сид | `shop.domain.product.Product` |
+| Заказ | покупка одного товара покупателем; сумма — цена товара на момент создания, статус `unpaid` → `paid` | `shop.domain.order.Order` |
+| Demo-вход | выдача JWT любому покупателю сида по его id, без пароля; ключ подписи живёт в памяти `api` ([[D-0013]]) | `shop.application.use_cases.commands.DemoLogin` |
+| Граница владельца | фильтр «только свои» в `WHERE` той же выборки: чужой заказ неотличим от несуществующего (404) | `shop.infrastructure.persistence.visibility.visible` |
+| Стенд | изолированное окружение тестов разработки: compose-проект `payrecon-qa`, своя БД на tmpfs с настоящими миграциями | `qa/stand/compose.qa.yml` (вне git) |
+| Acceptance | приёмочные тесты чёрным ящиком против dev-compose, запускаются контейнером | `tests/acceptance` |
+| Покупатель прогона | покупатель с нулевым балансом, которого acceptance или нагрузка заводит SQL на свой прогон; имя с префиксом `acc-<run>` / `load-<run>` | `tests/acceptance/sql/customers.sql` |
+| Пробная нагрузка | прогон `python -m load`: пользователи в цикле каталог → заказ → заказ → список, отчёт p50/p95/p99, 503 по коду, вердикт по порогам | `tests/acceptance/load` |
+| Страница списка | `{items, total, limit, offset}`: окно limit/offset в стабильном порядке и размер всего списка ([[D-0018]]) | `kit.pagination.OffsetPage` |
+| Ключ магазина | API-ключ сервера магазина у оператора-мока, `Authorization: Bearer`; магазин один, из конфигурации | `paymock.presentation.http.merchant.BearerMerchant` |
+| Платёж | запрос магазина к оператору-моку на сумму; `requires_payment` → `succeeded` / `failed` / `expired`, решается один раз | `paymock.domain.payment.Payment` |
+| Ключ идемпотентности | заголовок `Idempotency-Key` создания платежа: один ключ магазина — один платёж, повтор отдаёт его (`Idempotent-Replayed: true`) | `paymock.application.use_cases.commands.CreatePayment` |
+| Секрет клиента | `client_secret` платежа: им браузер подтверждает платёж в публичной ручке; неверный — 404 | `paymock.application.ports.ClientSecrets` |
+| Тестовая карта | номер, который решает исход платежа; вне таблицы — `card_not_supported`, наружу — только `last4` | `paymock.domain.card.TEST_CARDS` |
+| Статус у оператора | первый из двух уровней статуса пополнения ([[D-0010]]): ответ `paymock` браузеру на подтверждение картой — оплачено, отказ, истёк, уже завершён; второй — «на балансе» в `shop` (5.3) | `frontend/src/pages/TopUp.tsx` |
+| Dev-маршрут платежа | `POST /dev/paymock/payments` прокси Vite: создаёт платёж в `paymock` с ключом магазина вместо `shop` до 5.3; только `npm run dev` | `frontend/vite.config.ts` |
+| Лента событий | события платежей по `seq`, только добавление; магазин сверяется по ней смещением ([[D-0017]]) | `paymock.infrastructure.queries.SqlEventQueries` |
+| Доставка вебхука | серия попыток отправить одно событие магазину: `auto` — с событием, `manual` — из панели; статус `scheduled` → `delivered` / `failed`, `dropped` — по правилу без попыток | `paymock.domain.deliveries.WebhookDelivery` |
+| Попытка | одна отправка доставки; `attempt` — число сделанных; исход пишется только для текущей попытки | `paymock.application.use_cases.deliveries.DeliverWebhook` |
+| Аренда доставки | `next_attempt_at`, сдвинутый диспетчером на время попытки: строка не созревает повторно, пока воркер её шлёт | `paymock.infrastructure.repositories.SqlDeliveryRepository.claim_due` |
+| Правило сбоя | заказ панели на сбой доставки: `deliver`, `drop`, `delay`; по типу события и/или платежу, `remaining` раз или бессрочно | `paymock.domain.faults.FaultRule` |
+| Сверка истечения | периодическая задача, которая переводит просроченные неоплаченные платежи в `expired` ([[D-0024]]) | `paymock.application.use_cases.expiry.ExpireOverduePayments` |
+| Пополнение | деньги покупателя на баланс через оператора: `created` → `pending` → `succeeded` / `failed` / `expired`; один на ключ покупателя, пределы 1.00–10 000.00 | `shop.domain.top_up.TopUp` |
+| Запуск сверки | одно чтение ленты оператора магазином: `schedule` или `manual`, `running` → `succeeded` / `failed` / `abandoned` (пережил аренду) | `shop.domain.reconciliation.ReconciliationRun` |
+| Курсор сверки | позиция в ленте событий оператора, с которой читает следующий запуск; двигает только `succeeded` | `shop.reconciliation_cursor`, `ReconciliationCursor` |
+| Восстановленное пополнение | зачисленное сверкой, а не вебхуком: `credited_via = reconciliation`, `recovered_by_run_id`, item `recovered` | `ReconciliationAction.RECOVERED` |
+| Операция сверки (item) | что запуск сделал с одним событием: `recovered`, `marked_failed`, `marked_expired`, `already_applied`, `unknown_payment` | `shop.reconciliation_items` |
+| Окно свежести | события моложе `grace` расписание не трогает: их вебхук ещё в пути; у ручного запуска окна нет ([[D-0034]]) | `shop.domain.reconciliation.fresh_cutoff` |
+| Канал зачисления | чем зачислено пополнение: `webhook` или `reconciliation` (4.2); путь кода один (I4) | `shop.domain.top_up.CreditedVia` |
+| Расчёт пополнения | общий шаг применения отчёта оператора о платеже к пополнению в транзакции вызывающего: зачисление, `failed`, `expired`, `late`, `not_ours` | `shop.application.use_cases.commands.SettleTopUp` |
+| Журнал вебхука | строка на каждый запрос к приёмнику вебхука с исходом `applied` / `duplicate` / `late` / `rejected`; `event_id` не уникален ([[D-0030]]) | `shop.infrastructure.persistence.models.WebhookEventModel` |
+| Исход вебхука | ответ приёмника оператору; всё, кроме неверной подписи (400), — 200, повтор не нужен | `shop.application.views.WebhookOutcome` |
+| Порт оператора | интерфейс магазина к платёжному оператору по форме PaymentIntents/Events: создать и прочитать платёж, разобрать подписанное событие | `shop.application.ports.PaymentOperator` |

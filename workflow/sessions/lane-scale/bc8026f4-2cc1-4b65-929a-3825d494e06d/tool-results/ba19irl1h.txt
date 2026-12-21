@@ -1,0 +1,206 @@
+---
+# Фронтматтер — состояние задачи (схема scratchpad/1, ~/.claude/pipeline/schema/scratchpad-1.schema.json).
+# Файл создаёт `python3 ~/.claude/pipeline/state.py new .claude/scratchpad-<слаг>.md --task <слаг> --title "<..>"`,
+# дальше фронтматтер меняет только state.py (set | step | question | snapshot); руками не править — валидатор
+# (PostToolUse) сообщит. Тело файла state.py берёт из этого шаблона — всё, что ниже второй `---`.
+# Поля, которые держит фронтматтер и которых нет в теле: статус и фаза, ветка и база, риск, брифинг, уверенность
+# (confidence), проба доступов (access), эталон (reference) и отклонённые кандидаты (rejected), Scope (scope.files), Checklist (checklist),
+# порядок тестов и кода (tdd), машинная часть передач (handoff.red, handoff.implement, handoff.test), вопросы
+# конвейера (questions), Git (git). Проза тела это состояние не повторяет.
+schema: scratchpad/1
+---
+
+## Контекст
+[Задача и замысел — 2–5 строк; ключевые факты анализа со ссылками `file:line`, эталон с вердиктом.]
+
+## Design
+[Что и как меняется по слоям, контракты, миграции, что сломается и путь миграции — проза.]
+
+## Передача: контекст
+[Заполняет `/plan` при передаче в новую сессию, иначе «нет». Машинная часть — `handoff.implement` (снимок,
+read_list, first_step); здесь — только то, что нужно прочитать модели:]
+- Задача: [1–2 строки]
+- Решения и источники: [ссылки на `.claude/resolve/…` и строки Decisions Log — не пересказ]
+- Отвергнутое: [отказы, звучавшие только в чате; кандидаты эталона — в `rejected`, здесь не повторять]
+- Только в чате: [договорённости и ограничения владельца, которых нет в файлах; нет — «нет»]
+
+## Передача в /test
+[Заполняет `/qa-transfer` (формат — `~/.claude/commands/qa-transfer.md`), иначе пусто. Машинная часть —
+`handoff.test` (снимок с merge-base, `enforced_at`, порты стенда); здесь — проза, ≤ 5 КБ, без секретов:]
+- Задача: [1–3 строки, что и зачем]
+- Реализовано: [по файлам — строка и ключевые `file:line`; это карта, а не доказательство]
+- Намерения (`spec`): [бизнес-правила, как их понимала сессия реализации, с входами; `Enforced at` — в `handoff.test`]
+- Решения и источники: [первыми — написанные до реализации: брифинги, resolve, Decisions Log; затем прочее]
+- Вне объёма и пробелы: [что не тестируется, `suspect`, спорные места]
+- Стенд: [поднят ли, сид, что падало; порты — в `handoff.test.stand`]
+
+## Требования
+[Список R и `suspect` из Фазы 1 `/test` (`ref/test/requirements.md`; при `tdd: red-first` — до кода, S1); до `/test` пусто.]
+
+## Красный (S1)
+[Только `tdd: red-first`. Заполняет `/test red` прозой: тесты S1 (файлы, что каждый доказывает), какие R покрыты, что
+красное и почему (отсутствие поведения), коммит тестов. Машинная часть — `handoff.red` (артефакт `qa/.state/red.json`,
+коммит, id R); при `post-hoc` и `none` пусто.]
+
+## Decisions Log
+[Принятые решения и почему — по одной строке на решение; отступление от местного паттерна — обязательно,
+с проваленным пунктом проверки качества.]
+
+## Issues
+[Только то, что не сделать из сессии: доступ, токен, продуктовое решение, необратимое или внешнее действие —
+с точной командой для владельца. Проблемы в досягаемости задачи чинятся сразу (строка в Decisions Log).
+Режим конвейера: проза вопросов `questions` с `ref: "## Issues"` — здесь.]
+
+## Результат /test
+[Заполняет сессия `/test` прозой — что всплыло; машинное — в `qa/.state`. До этого пусто.]
+---
+argument-hint: [путь или слаг scratchpad]
+description: Продолжить работу по scratchpad — восстановить контекст и взять первую невыполненную задачу
+---
+
+> **Фокус:** восстановление состояния из scratchpad и продолжение с первой невыполненной задачи.
+
+Состояние читает и пишет `python3 ~/.claude/pipeline/state.py` (ниже — `state.py`). Два формата файла:
+**scratchpad/1** — фронтматтер со `schema: scratchpad/1` (`state.py check <pad>` → код 0 или 1);
+**legacy** — без фронтматтера (`check` → код 2), состояние в прозе: `Status:`, `## Checklist`, `## Передача в реализацию`.
+
+## Шаг 1 — Найди scratchpad
+
+Продолжение: $ARGUMENTS
+
+Порядок поиска (первый подошедший):
+1. Аргумент: путь к файлу либо слаг → `.claude/scratchpad-<слаг>.md`.
+2. Без аргумента: `.claude/scratchpad.md`, если он есть и в нём `Status: IN_PROGRESS`.
+3. Иначе единственный `.claude/scratchpad-*.md` в работе — статус только во фронтматтере или в шапке legacy до
+   первого `## ` (пример YAML в теле не в счёт):
+   `awk 'FNR==1{fm=/^---$/;hd=!fm;next} fm&&/^---$/{fm=0;next} /^## /{hd=0} (fm&&/^status: (in_progress|blocked)/)||(hd&&/^Status: IN_PROGRESS/){print FILENAME;nextfile}' .claude/scratchpad-*.md`.
+4. Таких файлов несколько — список (файл, `title`/`Task`, первый невыполненный шаг) и вопрос,
+   какой продолжать. Не выбирай по времени изменения.
+
+Ни одного scratchpad нет — сообщи об этом и остановись.
+
+## Шаг 2 — Восстанови контекст
+
+**scratchpad/1:**
+1. `state.py get <pad>` — весь фронтматтер одним вызовом: `status`, `phase`, `mode`, `checklist` (первый шаг с
+   `done: false`), `scope.files`, `briefing`, `handoff.implement`, `questions`. Тело — `Read` (проза: Контекст,
+   Design, Передача: контекст, Decisions Log).
+2. `status: done` — сообщи, что задача закрыта, и остановись. `status: blocked` — назови `status_note` и вопросы
+   без `answer`; ответ на них — у владельца, до ответа не продолжай.
+3. `handoff.implement` не `null` (план передан из другой сессии):
+   - `tdd: red-first` и `handoff.implement.snapshot` равен `null` без `handoff.red` — S1 не пройден (снимок снимает
+     конец S1): строка «красный не записан» и сразу, без окна, `/new-session --transition <корень репо> /test
+     red=<pad от корня>` — код здесь не пишется (`pipeline` — не бывает:
+     драйвер начинает с `test-requirements`); `snapshot-diff` не запускать, он откажет.
+   - `state.py snapshot-diff <pad> implement` — расхождения со снимком считает код (HEAD, ветка, файлы вне `dirty`
+     и `read_list`). Код 1 → покажи вывод окном `AskUserQuestion`: «продолжить как есть / перечитать затронутые
+     файлы / остановиться» (`mode: pipeline` — вопрос `--kind conflict`, `~/.claude/ref/pipeline-mode.md`).
+   - Прочитай `read_list` и `briefing` (если указан). Остальной код не перечитывай — он описан в плане.
+   - «Только в чате» из `## Передача: контекст` — обязательные ограничения, наравне со `scope`.
+   - Начни с шага `first_step`.
+4. `mode: pipeline` (фазу запустил драйвер `run.py`):
+   - **Повторный вход** — закрыт хоть один шаг или `git.commits` не пуст: `snapshot-diff` и `read_list` пропускаются,
+     работа — с первого открытого шага; все шаги закрыты — сразу финал (§ «Реализация»).
+   - **Ответы конвейера** — вопросы `phase: implement`, до основной работы, по `~/.claude/ref/pipeline-mode.md`.
+
+**legacy:** прочитай файл и определи первую невыполненную задачу, что сделано, какие файлы затронуты.
+`Status: DONE` — сообщи об этом. Есть секция `## Передача в реализацию`:
+1. Сверь снимок: `git rev-parse --short HEAD` и `git status --porcelain` против строки `Снимок`.
+   Расхождение (другой HEAD, изменённые файлы вне `Dirty` и `Read-list`) — покажи его окном
+   `AskUserQuestion`: «продолжить как есть / перечитать затронутые файлы / остановиться».
+2. Прочитай `Read-list` и `Briefing` (если указан). Остальной код не перечитывай — он описан в плане.
+3. `Только в чате` — обязательные ограничения, наравне с Scope.
+4. Начни с шага, названного в `Первый шаг`.
+
+## Шаг 3 — Реализация
+
+Запуск `/continue` на scratchpad — согласие на реализацию, «делай» повторно не нужно. С первого открытого шага;
+`phase` до начала — `implement` (`plan` → `state.py set <pad> phase=implement`). Сюда же ведёт «делай» из `/plan`.
+
+**`tdd: red-first`** ([[D-0090]]; `state.py get <pad> tdd`) — до первой правки реализации:
+- `handoff.red` есть, `t1` закрыт → тесты S1 лежат в коммите `handoff.red.commit`, красный записан `make red-record`
+  (`handoff.red.artifact`, `qa/.state/red.json`): код. Читать тесты и R-список — это контракт, а не подсказка для подгонки.
+- `handoff.red` нет, `t1` открыт, `handoff.implement` равен `null` (малая задача, одна сессия) → выполнить `t1` сейчас по
+  `~/.claude/ref/test/red.md` (с `requirements.md` и `tests.md` там же): R, тесты, `make red-record`, коммит тестов, `handoff.red`; только потом код.
+  Без артефакта к коду не переходить — это не пункт на потом.
+- Код — до зелёного: `make test-suite SUITE_NAMES_TO_RUN=<suite>` по кейсу; максимум 5 попыток на кейс, пятая неудачная — стоп и вопрос
+  (что видим, гипотеза `file:line`, что пробовал; `pipeline` — `--kind conflict`).
+- **Тесты S1 не править** (файлы из `handoff.red`, `make red-check` сверяет их sha256): тест, который кажется неверным, —
+  стоп, а не правка под код. Новое правило, случай, которого нет в R, или тест с ошибкой в ожидании — вернуться в S1: реализацию
+  на сейчас закоммитить (красный пишется на чистой реализации), дополнить тесты по `~/.claude/ref/test/red.md`, перезаписать
+  красный (`make red-record`), `handoff.red` обновить, строка в `Decisions Log` — что и почему вернулось в S1. В `pipeline` —
+  вопрос `--kind conflict`, тесты сессия реализации не трогает.
+- Перед финалом — `make red-check`: красный → читать вывод (тесты правили, реализация не менялась, тест ещё красный), финал не ставится.
+
+- Шаг закрыт — `state.py step <pad> done <id>` сразу (legacy — `[x]`), затем фазовый коммит в ветку задачи
+  (`~/.claude/commands/to-dev.md` § «Фазовый коммит»; без `origin/<цель>` и при запрете git — без коммита). Тесты S1 — свой
+  коммит (шаг `t1`), в коммит реализации они не входят.
+- Изменился объём — `state.py step <pad> add|remove <id>` и `set 'scope.files=[…]'`, а не постскриптумы.
+- Нетривиальное решение и отступление от местного паттерна (с пунктом проверки) — строка в `Decisions Log`. Проблему в
+  досягаемости задачи (линтер, типы в своих файлах) — чинить сразу. `Issues` — только то, что требует владельца:
+  доступ, токен, продуктовое решение, необратимое или внешнее действие; рефакторинг соседнего кода — предложением.
+- Код — по эталону плана, а не по соседнему файлу. Новый пробел: технический — закрыть чтением и записать в
+  `Decisions Log`; продуктовый — стоп и вопрос (`mode: pipeline` — по `~/.claude/ref/pipeline-mode.md`). Код на
+  предположении не пишется.
+
+**Финал** — все шаги, кроме `final`, закрыты:
+- есть `.claude/testing.yml` → `state.py set <pad> phase=transfer`, затем `/qa-transfer` (`red-first` — короткий: карта
+  `Enforced at` и ссылка на артефакт красного); `final` открыт до конца конвейера, `status` — `in_progress`;
+- контракта нет, есть `origin/<цель>` → `state.py set <pad> phase=ship`, затем `/to-dev`;
+- без `origin/<цель>`, деплой-репо, запрет git → `state.py step <pad> done final`, `state.py set <pad> status=done
+  phase=done` и одна строка `` `<branch>` — <commit message> ``;
+- `state.py` отказал в `status=done` — назови открытые шаги: работа не закончена.
+NAME                                 STATUS                  CONFIG FILES
+<project-20>-qa                    exited(25)              /home/<user>/projects/<project-20>/market_<project-16>_backend/qa/stand/compose.qa.yml
+<project-9>                           exited(3)               /home/<user>/projects/crypto/<project-9>/docker-compose.yml
+<project-9>-qa                        exited(2)               /home/<user>/projects/crypto/<project-9>/qa/stand/compose.qa.yml
+docker                               exited(2)               /home/<user>/projects/auction/<project-16>-backend/develop/docker/docker-compose.yaml
+<project-1>                                exited(1)               /home/<user>/projects/<project-1>/docker-compose.local.yml
+<project-1>-online-backend-qa              exited(10)              /home/<user>/projects/<project-1>/<project-1>-online-backend/qa/stand/compose.qa.yml
+<project-1>-online-chats-qa                exited(7)               /home/<user>/projects/<project-1>/<project-1>-online-chats/qa/stand/compose.qa.yml
+<project-7>                               exited(10)              /home/<user>/projects/<project-7>/<project-7>_backend/deploy/compose.yaml
+<project-7>_backend-qa                    exited(9)               /home/<user>/projects/<project-7>/<project-7>_backend/qa/stand/compose.qa.yml
+<project-5>                                 exited(7)               /home/<user>/projects/<project-5>/<project-5>_backend/docker-compose.yml,/home/<user>/projects/<project-5>/<project-5>_backend/docker-compose.override.yml,/tmp/claude-1000/-home-<user>-projects-<project-17>/98530458-577a-49cd-9624-1a8e63e5baca/scratchpad/compose.local.yml
+payrecon                             exited(9)               /home/<user>/projects/maddevs/docker-compose.yml
+payrecon-lane-b                      exited(11)              /home/<user>/projects/maddevs-lane-spa/docker-compose.yml,/home/<user>/projects/maddevs-lane-spa/docker-compose.local.yml
+payrecon-lane-c                      exited(4), running(8)   /home/<user>/projects/maddevs-lane-acceptance/docker-compose.yml
+payrecon-qa                          exited(11)              /home/<user>/projects/maddevs/qa/stand/compose.qa.yml
+<project-2>-game                          exited(5)               /home/<user>/projects/<project-2>/<project-2>-micro-backend-game/.devops/game-stand.yaml
+<project-2>-micro-backend-ds-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-duplicate-sections/qa/stand/compose.qa.yml
+<project-2>-micro-backend-el-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-electronics/qa/stand/compose.qa.yml
+<project-2>-micro-backend-game-qa         exited(11)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-game/qa/stand/compose.qa.yml
+<project-2>-micro-backend-game-spend-qa   exited(11)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-game-bonus-spend/qa/stand/compose.qa.yml
+<project-2>-micro-backend-ol-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-own-lists/qa/stand/compose.qa.yml
+<project-2>-micro-backend-qa              exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend/qa/stand/compose.qa.yml
+<project-2>-micro-backend-re-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-real-estate/qa/stand/compose.qa.yml
+<project-2>-micro-backend-tf-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-transport-fields/qa/stand/compose.qa.yml
+tg_bot                               exited(2)               /home/<user>/projects/tg_bot/docker-compose.yml
+<project-8>-backend-qa             exited(4)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/qa/stand/compose.qa.yml
+<project-8>-local                  exited(2)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/docker-compose.local.yml
+63:| 6.2 | Acceptance: пополнение, R7, сверка, вебхуки, нагрузка — дорожка C | 4.2, 6.1 | none | todo |
+64:| 6.3 | Исправление: несколько воркеров API, общий ключ подписи ([[D-0043]]) | 4.2 | none | accepted |
+65:| 6.4 | Исправление: 57014 → 503 busy ([[D-0045]]); промт — `scratchpad` штаба, суть — в решении | 6.3 | none | todo |
+66:| 7.1 | Документация сдачи — после 4.2, параллельно 5.3 и 6.2 ([[D-0037]]) | 4.2; слияние — после 5.3, 6.2 | none | todo |
+76:                             ├→ B: 5.1 → 5.2 ───────┼→ C: 6.2 ─┼→ слияние 7.1 → финал 8.1 → 8.2
+82:в `main`; правило «одна ветка за раз» ([[D-0001]]) для них не действует до закрытия 5.3 и 6.2.
+226:  доказан настоящим рестартом `shop-api` в 6.2 (`tests/acceptance/run.sh`, [[D-0041]]).
+669:Не входит: приёмочный набор и нагрузка (6.2); правки `services/`, `packages/`, `uv.lock`, `docs/architecture.md`.
+695:Суть: дорожка C параллельной реализации — доказательства для проверяющего без центра тестирования (на хосте только Docker) готовятся рядом с бэкендом. Каркас `tests/acceptance`: клиенты `shop` и `paymock`, свои покупатели на каждый прогон, изоляция данных, отчёт. Сценарии, не требующие пополнения: без токена — 401, чужой заказ — 404, сумма заказа с сервера, оплата при нулевом балансе — `insufficient_funds`, платёж `paymock` и подтверждение тестовой картой, финальный или истёкший платёж — отказ. Инструмент нагрузки в `tests/acceptance/load/`: SQL-скрипт покупателей нагрузки (тестовые данные
+709:Не входит: R7, пополнение, сверка, вебхуки, полный профиль нагрузки (6.2); правки `services/`, `packages/`, `uv.lock`, `pyproject.toml`, `docs/architecture.md`, ревизий alembic — нужда в них строкой владельцу.
+716:#### 6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка
+729:/plan Подфаза 6.2 «Acceptance: пополнение, R7, сверка, вебхуки, нагрузка» глобального плана payrecon.
+738:- План `.claude/knowledge/roadmap.md`: § «6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка», § «Сущности shop (схема `shop`)» (I1–I4), § «Требования ТЗ → подфазы», § «Сквозные правила (каждая подфаза)».
+754:#### 6.3 Исправление: несколько воркеров API ([[D-0043]])
+764:/plan Исправление 6.3 «Несколько воркеров API и общий ключ подписи demo-входа» глобального плана payrecon ([[D-0043]]).
+776:Не входит: правки `qa/` (в worktree его нет; набор `qa/` не прогоняется — проверка чёрным ящиком), лесенка нагрузки (её снимает 6.2 после влития), фронт.
+804:На входе: закрыты 1.1–4.2; параллельно идут 5.3 (дорожка B, SPA) и 6.2 (дорожка C, приёмочный набор и нагрузка) — [[D-0037]]. Работа — в основном каталоге, ветка от свежего `origin/main`. Фрагменты `docs/` от подфаз (`docs/frontend.md`, `docs/acceptance.md` и др.) дописывают 5.3 и 6.2 сами; отчёт нагрузки — `.claude/scratchpad-acceptance-load.md` (появится в 6.2). Порядок: всё, что не зависит от 5.3 и 6.2, — сразу; последний шаг перед слиянием — дождаться merge 5.3 и 6.2 в `origin/main` (`git fetch`, `git log origin/main`), сверить README и docs с их итогами (демо-сценарии SPA, числа нагру
+845:Как идёт ([[D-0037]]): две части одной scratchpad `workflow-export`. **Подготовка — сейчас, дорожка D**, worktree `/home/<user>/projects/maddevs-lane-workflow` (`.claude` — симлинк на базу основного каталога): исследование, план, скрипты маскирования, индекса сессий и сборки `workflow/` в `/home/<user>/projects/maddevs/.claude/tools/workflow-export/` (на диске, вне репо и вне git знания), пробный прогон в каталог вне репо (`/tmp/claude-1000/workflow-dry/` или scratchpad сессии) и самопроверка маски — ноль совпадений. В репо подготовка ничего не коммитит; ветку не создаёт. Чеклист плана
+920:| 2026-12-21 | план | дорожки A–D и сокращения ([[D-0020]]): 5.x → 5.1, 5.2, 5.3; 6.x → 6.1, 6.2; 7.1 зависит от 5.3 и 6.2; 4.1 добавляет demo-покупателей; `rules/git.md` § «Параллельные дорожки». Переходы между сессиями — только `/new-session` ([[D-0021]]): `rules/sessions.md` в `always_rules`, раздел `CLAUDE.md`, «Как пользоваться», «Сквозные правила», строка «Переходы» во всех промтах | этот файл |
+927:| 2026-12-21 | 6.1 | accepted (штаб, A1–A8): merge `451754c` в `origin/main` поверх 5.1 (ветка от `7ecb6eb`, 6 фазовых коммитов, без трейлеров; разница merge и ветки побайтно равна диффу 5.1 — ручных правок при слиянии нет); ветки задачи на remote нет; `.env` и `qa/` в merge нет, `.schemathesis/` в `.gitignore`; Actions run 50801889585 — success; tdd `none`, проверки — 19 passed два прогона подряд на свежем `payrecon-lane-c`, красный по каждому S1–S6; [[D-0022]], [[D-0023]] — выбор владельца; scratchpad `done`, чеклист закрыт. Замечание: нагрузка 50/50/30 с — p95 2055 мс > бюджета 500 (FAI
+929:| 2026-12-21 | 5.2 | accepted (штаб, A1–A8): merge `ddb37c4` в `origin/main` (дерево = `645e0f0`, ветка от `451754c`, 5 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env`, `qa/`, `docker-compose.local.yml` в merge нет; Actions gates 50805853218 и frontend 50805853221 — success; tdd `none`, проверки — сценарий 5.1 через nginx на стенде lane-b, `sk_test` в образе нет; строки ленты вживую — в 5.3 по [[D-0029]] (выбор владельца); `docs/frontend.md` дополнен; scratchpad `done`, чеклист закрыт. К 6.2: стенду дорожки C — `PUBLISH_FRONTEND_PORT=28080` (сервис `frontend` теперь в 
+936:| 2026-12-21 | план | ускорение финала ([[D-0037]]): дорожка D — подготовка 8.1 сейчас в worktree `maddevs-lane-workflow`, финал 8.1 — после 7.1; 7.1 — после 4.2 параллельно 5.3 и 6.2, слияние — после них; граф, статус, промты 7.1 и 8.1 | этот файл |
+937:| 2026-12-21 | план | автоприёмка штабом и `/plan` без `/investigate` для 5.3, 6.2, 7.1 ([[D-0038]]): штаб опрашивает `origin/main`, принимает влитую подфазу и сразу запускает следующую по графу; облегчённое закрытие 4.2 и урезание объёма отвергнуты | этот файл |
+943:| 2026-12-22 | план | нагрузка сверх лесенки ([[D-0043]], владелец): исправление 6.3 — воркеры uvicorn у обоих API, ключ подписи demo-входа из env, соединения БД; 6.2 после влития 6.3 добавляет ступень 1000 и снимает лесенку заново; 7.1 сливается после 5.3, 6.2 и 6.3 | этот файл |
+944:| 2026-12-22 | 6.3 | done: `shop-api` 4 и `paymock-api` 2 воркера uvicorn (`HTTP_WORKERS`, фабрика `create_app_from_env`, логирование в воркере); ключ demo-входа — `DEMO_AUTH_SIGNING_SEED` (сид Ed25519 hex, `kid` из открытого ключа, без значения — отказ старта, значение в ошибке скрыто); `max_connections` 200, бюджет ≤ 185; по запросу штаба — `POSTGRES_POOL_TIMEOUT_S` 5 с и таймаут пула → 503 `overloaded` + `Retry-After` вместо 500/504 (стенд: пул 1+0 — 260×503, 0×5xx). Стенд `payrecon-lane-scale`: acceptance 19 passed; 50 запросов одним токеном — 50×200, соединения по 4 воркерам 17/14/12/
+945:| 2026-12-22 | 6.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `37ab15d` в `origin/main` (дерево = `1578922`, ветка от `aadc7df`, 4 коммита, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет, сид подписи — только dev-значение с пометкой (`.env.example`, умолчание compose), без значения — отказ старта; Actions gates 50879269882 — success; tdd `none` по [[D-0043]] (набора `qa/` в worktree нет): гейты, acceptance 19 passed на стенде с воркерами, токен через 4 воркера 50×200, рестарт — тот же токен 50×200, таймаут пула → 503 (0×5xx); [[D-0043]], [[D-0044]] — вы
+946:| 2026-12-22 | план | лесенка 6.2 на 6.3: 1000 — FAIL (D1: 57014 → 500 на горячем счёте; D2: потолок ленты `paymock` ≈ 93 rps); владелец ([[D-0045]]): D1 — исправление 6.4 сейчас, D2 — в документацию 6.2 и 7.1, гейт ступени 1000 — 0 × 5xx и деньги целы, брошенные — в отчёт; 6.2 сливается после 6.4 и повторной лесенки | этот файл |

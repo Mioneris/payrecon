@@ -19,6 +19,7 @@ dev = [
 target-version = "py314"
 line-length = 120
 src = ["packages/*/src", "services/*/src"]
+extend-exclude = ["workflow"]  # published process snapshot, not product code
 
 [tool.ruff.lint]
 select = ["ALL"]

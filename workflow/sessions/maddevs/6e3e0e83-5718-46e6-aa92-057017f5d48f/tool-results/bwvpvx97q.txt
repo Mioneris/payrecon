@@ -1,0 +1,1216 @@
+=== domain/order.py
+"""Order aggregate: lines, total and the status machine of the order lifecycle."""
+
+import re
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Self
+
+from kit.domain import AggregateRoot
+from orders.domain.errors import (
+    OrderEmptyError,
+    OrderLineTakenError,
+    OrderNotDueError,
+    OrderStatusConflictError,
+    QuantityInvalidError,
+    SkuInvalidError,
+)
+from orders.domain.events import (
+    OrderCancelled,
+    OrderConfirmed,
+    OrderEvent,
+    OrderExpired,
+    OrderPlaced,
+    OrderRejected,
+)
+from orders.domain.money import Money
+
+SKU_PATTERN = re.compile(r"[A-Z0-9-]{1,32}")
+MAX_QUANTITY = 10_000
+
+
+class OrderStatus(StrEnum):
+    DRAFT = "draft"
+    PLACED = "placed"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+    EXPIRED = "expired"
+    CANCELLED = "cancelled"
+
+
+TRANSITIONS: Mapping[OrderStatus, frozenset[OrderStatus]] = {
+    OrderStatus.DRAFT: frozenset({OrderStatus.PLACED, OrderStatus.CANCELLED}),
+    OrderStatus.PLACED: frozenset(
+        {OrderStatus.CONFIRMED, OrderStatus.REJECTED, OrderStatus.EXPIRED, OrderStatus.CANCELLED}
+    ),
+    OrderStatus.CONFIRMED: frozenset({OrderStatus.CANCELLED}),
+}
+"""Every allowed move; a status absent from the keys is final."""
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLine:
+    sku: str
+    quantity: int
+    unit_price: Money
+
+    def __post_init__(self) -> None:
+        if not SKU_PATTERN.fullmatch(self.sku):
+            raise SkuInvalidError(extra={"sku": self.sku})
+        if not 1 <= self.quantity <= MAX_QUANTITY:
+            raise QuantityInvalidError(extra={"quantity": self.quantity})
+
+    @property
+    def total(self) -> Money:
+        return self.unit_price.multiplied_by(self.quantity)
+
+
+@dataclass(kw_only=True)
+class Order(AggregateRoot[uuid.UUID]):
+    """An owner's order. Lines are editable only as a draft; after that only the status moves.
+
+    Methods take ``now`` from the caller (the ``Clock`` port in the use case), so the aggregate never reads the
+    system clock and every transition is reproducible in tests.
+    """
+
+    owner_id: uuid.UUID
+    status: OrderStatus = OrderStatus.DRAFT
+    lines: list[OrderLine] = field(default_factory=list[OrderLine])
+    placed_at: datetime | None = None
+    expires_at: datetime | None = None
+
+    @classmethod
+    def draft(cls, *, order_id: uuid.UUID, owner_id: uuid.UUID) -> Self:
+        return cls(id=order_id, owner_id=owner_id)
+
+    @property
+    def awaits_stock(self) -> bool:
+        """Still waiting for stock's answer, so the answer and the expiry timer apply; any other status is settled.
+
+        Reactions ask this instead of comparing statuses themselves: a new status then changes one place, not each
+        reaction that would otherwise have to learn it.
+        """
+        return self.status is OrderStatus.PLACED
+
+    @property
+    def total(self) -> Money:
+        return sum((line.total for line in self.lines), Money.zero())
+
+    def add_line(self, *, sku: str, quantity: int, unit_price: Money) -> None:
+        self._require(OrderStatus.DRAFT)
+        line = OrderLine(sku=sku, quantity=quantity, unit_price=unit_price)
+        if any(existing.sku == sku for existing in self.lines):
+            raise OrderLineTakenError(extra={"sku": sku})
+        self._ensure_total_fits(line)
+        self.lines.append(line)
+
+    def place(self, *, now: datetime, stock_wait: timedelta) -> None:
+        self._require(OrderStatus.DRAFT)
+        if not self.lines:
+            raise OrderEmptyError
+        self._move(OrderStatus.PLACED, now, OrderPlaced)
+        self.placed_at = now
+        self.expires_at = now + stock_wait
+
+    def confirm(self, *, now: datetime) -> None:
+        self._move(OrderStatus.CONFIRMED, now, OrderConfirmed)
+
+    def reject(self, *, now: datetime) -> None:
+        self._move(OrderStatus.REJECTED, now, OrderRejected)
+
+    def expire(self, *, now: datetime) -> None:
+        self._require(OrderStatus.PLACED)
+        # In a production service: a timer that fires early (clock skew, a retry) reschedules itself or exits quietly;
+        # an exception here is a warning with a traceback and, past the retries, "failed for good".
+        if self.expires_at is None or now < self.expires_at:
+            raise OrderNotDueError
+        self._move(OrderStatus.EXPIRED, now, OrderExpired)
+
+    def cancel(self, *, now: datetime) -> None:
+        self._move(OrderStatus.CANCELLED, now, OrderCancelled)
+
+    def _ensure_total_fits(self, line: OrderLine) -> None:
+        # Checked when the line comes, not on reading: an order whose total cannot be held must never be stored, and
+        # ``Money`` refuses an amount beyond what storage holds.
+        Money(self.total.amount + line.total.amount)
+
+    def _require(self, status: OrderStatus) -> None:
+        if self.status is not status:
+            raise OrderStatusConflictError(extra={"status": self.status.value})
+
+    def _move(self, target: OrderStatus, now: datetime, event: Callable[..., OrderEvent]) -> None:
+        if target not in TRANSITIONS.get(self.status, frozenset()):
+            raise OrderStatusConflictError(extra={"status": self.status.value})
+        self.status = target
+        self._record(event(order_id=self.id, occurred_at=now))
+=== domain/money.py
+"""Money: an exact amount of Kyrgyz soms with tyiyns."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Self
+
+from orders.domain.errors import AmountInvalidError
+
+# The smallest coin: amounts are kept to whole tyiyns. The marketplace has one currency (KGS), so an amount carries no
+# currency field until a second one appears.
+TYIYN = Decimal("0.01")
+MAX_AMOUNT = Decimal("9999999999999999.99")
+"""The largest value of ``numeric(18, 2)``, where amounts are stored: anything beyond would fail at write time."""
+
+
+@dataclass(frozen=True, slots=True)
+class Money:
+    """Non-negative amount with exactly two decimal places.
+
+    Construction refuses anything that cannot be stored as is — a negative value, a third decimal place, NaN or an
+    amount above ``MAX_AMOUNT`` — instead of rounding it silently: a lost tyiyn is a bug nobody notices.
+    """
+
+    amount: Decimal
+
+    def __post_init__(self) -> None:
+        storable = (
+            self.amount.is_finite() and 0 <= self.amount <= MAX_AMOUNT and self.amount.quantize(TYIYN) == self.amount
+        )
+        if not storable:
+            raise AmountInvalidError(extra={"amount": str(self.amount)})
+        object.__setattr__(self, "amount", self.amount.quantize(TYIYN))
+
+    @classmethod
+    def zero(cls) -> Self:
+        return cls(Decimal(0))
+
+    def __add__(self, other: Self) -> Self:
+        return type(self)(self.amount + other.amount)
+
+    def multiplied_by(self, count: int) -> Self:
+        if count < 0:
+            raise AmountInvalidError(extra={"count": count})
+        return type(self)(self.amount * count)
+=== application/use_cases/commands.py
+"""Commands of the order's owner.
+
+Each is one unit of work: load the actor's own order under ``FOR NO KEY UPDATE``, let the aggregate decide, save it and
+put its events into the outbox — all in one transaction, so an event exists exactly when its change does.
+The actor is resolved before the transaction: it may ask Redis whether the user is revoked.
+"""
+
+import uuid
+from collections.abc import Sequence
+
+from kit.authz import CurrentPrincipal, Principal, Scope
+from kit.ids import Clock, IdGenerator
+from kit.outbox import EventOutbox
+from kit.uow import UnitOfWork
+from orders.application.dto import OrderLineInput, OrderPolicy
+from orders.application.ports import OrderRepository
+from orders.application.views import OrderView
+from orders.domain.errors import OrderNotFoundError
+from orders.domain.money import Money
+from orders.domain.order import Order
+
+
+async def _lock_owned(orders: OrderRepository, order_id: uuid.UUID, actor: Principal) -> Order:
+    """The actor's own order locked for change — "not found" for a missing one and for someone else's alike."""
+    order = await orders.get(order_id, Scope.owned_by(actor.user_id), for_update=True)
+    if order is None:
+        raise OrderNotFoundError
+    return order
+
+
+class DraftOrder:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        orders: OrderRepository,
+        outbox: EventOutbox,
+        principal: CurrentPrincipal,
+        ids: IdGenerator,
+    ) -> None:
+        self._uow = uow
+        self._orders = orders
+        self._outbox = outbox
+        self._principal = principal
+        self._ids = ids
+
+    async def __call__(self, lines: Sequence[OrderLineInput]) -> OrderView:
+        actor = await self._principal.get()
+        order = Order.draft(order_id=self._ids.new_id(), owner_id=actor.user_id)
+        for line in lines:
+            order.add_line(sku=line.sku, quantity=line.quantity, unit_price=Money(line.unit_price))
+        async with self._uow:
+            await self._orders.add(order)
+            # Nothing is recorded at drafting today; an event added to it later leaves without touching this command.
+            await self._outbox.add(order.pull_events())
+        return OrderView.of(order)
+
+
+class AddOrderLine:
+    def __init__(
+        self, uow: UnitOfWork, orders: OrderRepository, outbox: EventOutbox, principal: CurrentPrincipal
+    ) -> None:
+        self._uow = uow
+        self._orders = orders
+        self._outbox = outbox
+        self._principal = principal
+
+    async def __call__(self, order_id: uuid.UUID, line: OrderLineInput) -> OrderView:
+        actor = await self._principal.get()
+        async with self._uow:
+            order = await _lock_owned(self._orders, order_id, actor)
+            order.add_line(sku=line.sku, quantity=line.quantity, unit_price=Money(line.unit_price))
+            await self._orders.save(order)
+            await self._outbox.add(order.pull_events())
+        return OrderView.of(order)
+
+
+class PlaceOrder:
+    def __init__(  # noqa: PLR0913 - dependencies are injected one by one
+        self,
+        *,
+        uow: UnitOfWork,
+        orders: OrderRepository,
+        outbox: EventOutbox,
+        principal: CurrentPrincipal,
+        clock: Clock,
+        policy: OrderPolicy,
+    ) -> None:
+        self._uow = uow
+        self._orders = orders
+        self._outbox = outbox
+        self._principal = principal
+        self._clock = clock
+        self._policy = policy
+
+    async def __call__(self, order_id: uuid.UUID) -> OrderView:
+        actor = await self._principal.get()
+        async with self._uow:
+            order = await _lock_owned(self._orders, order_id, actor)
+            order.place(now=self._clock.now(), stock_wait=self._policy.stock_wait)
+            await self._orders.save(order)
+            await self._outbox.add(order.pull_events())
+        return OrderView.of(order)
+
+
+class CancelOrder:
+    def __init__(
+        self,
+        uow: UnitOfWork,
+        orders: OrderRepository,
+        outbox: EventOutbox,
+        principal: CurrentPrincipal,
+        clock: Clock,
+    ) -> None:
+        self._uow = uow
+        self._orders = orders
+        self._outbox = outbox
+        self._principal = principal
+        self._clock = clock
+
+    async def __call__(self, order_id: uuid.UUID) -> OrderView:
+        actor = await self._principal.get()
+        async with self._uow:
+            order = await _lock_owned(self._orders, order_id, actor)
+            order.cancel(now=self._clock.now())
+            await self._orders.save(order)
+            await self._outbox.add(order.pull_events())
+        return OrderView.of(order)
+=== application/use_cases/queries.py
+"""Reads. Visibility is a ``Scope`` handed to the query port, so the filter is part of the SQL, not a check after it."""
+
+import uuid
+
+from kit.authz import CurrentPrincipal, Scope
+from kit.pagination import CursorPage, PageRequest
+from orders.application.permissions import staff_scope
+from orders.application.ports import OrderQueries
+from orders.application.views import OrderView
+from orders.domain.errors import OrderNotFoundError
+
+
+async def _get_in_scope(queries: OrderQueries, order_id: uuid.UUID, scope: Scope) -> OrderView:
+    view = await queries.get(order_id, scope)
+    if view is None:
+        raise OrderNotFoundError
+    return view
+
+
+class GetOrder:
+    def __init__(self, queries: OrderQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, order_id: uuid.UUID) -> OrderView:
+        actor = await self._principal.get()
+        return await _get_in_scope(self._queries, order_id, Scope.owned_by(actor.user_id))
+
+
+class ListOrders:
+    def __init__(self, queries: OrderQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, page: PageRequest) -> CursorPage[OrderView]:
+        actor = await self._principal.get()
+        return await self._queries.list(Scope.owned_by(actor.user_id), page)
+
+
+class GetOrderForStaff:
+    """Staff read: an order outside the actor's scope is as missing as an order that does not exist."""
+
+    def __init__(self, queries: OrderQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, order_id: uuid.UUID) -> OrderView:
+        return await _get_in_scope(self._queries, order_id, staff_scope(await self._principal.get()))
+
+
+class ListOrdersForStaff:
+    def __init__(self, queries: OrderQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, page: PageRequest) -> CursorPage[OrderView]:
+        return await self._queries.list(staff_scope(await self._principal.get()), page)
+=== application/ports.py
+"""Ports the use cases depend on; infrastructure implements them."""
+
+import uuid
+from datetime import datetime
+from typing import Protocol
+
+from kit.authz import Scope
+from kit.pagination import CursorPage, PageRequest
+from orders.application.views import OrderView
+from orders.domain.order import Order
+
+
+class OrderRepository(Protocol):
+    """Write side: whole aggregates, inside the unit of work. ``get`` finds an order only within the scope."""
+
+    async def get(self, order_id: uuid.UUID, scope: Scope, *, for_update: bool = False) -> Order | None: ...
+
+    async def add(self, order: Order) -> None: ...
+
+    async def save(self, order: Order) -> None:
+        """Persist changes of an order loaded by ``get`` of this repository."""
+        ...
+
+
+class OrderQueries(Protocol):
+    """Read side: what an actor may see, already shaped for the client. The scope is mandatory."""
+
+    async def get(self, order_id: uuid.UUID, scope: Scope) -> OrderView | None: ...
+
+    async def list(self, scope: Scope, page: PageRequest) -> CursorPage[OrderView]: ...
+
+    async def overdue(self, *, expired_before: datetime, limit: int) -> list[uuid.UUID]:
+        """Placed orders whose expiry moment is before ``expired_before``, the longest overdue first."""
+        ...
+
+
+class ExpiryScheduler(Protocol):
+    async def schedule_expiry(self, *, order_id: uuid.UUID, expires_at: datetime) -> None:
+        """Arrange for the order to be expired at ``expires_at``; scheduling the same moment again changes nothing."""
+        ...
+=== application/views.py
+"""What clients and other use cases read about an order: plain data, built from the aggregate."""
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Self
+
+from orders.domain.order import Order, OrderStatus
+
+
+@dataclass(frozen=True, slots=True)
+class OrderLineView:
+    sku: str
+    quantity: int
+    unit_price: Decimal
+    total: Decimal
+
+
+@dataclass(frozen=True, slots=True)
+class OrderView:
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    status: OrderStatus
+    lines: list[OrderLineView]
+    total: Decimal
+    placed_at: datetime | None
+    expires_at: datetime | None
+    awaits_stock: bool
+
+    @classmethod
+    def of(cls, order: Order) -> Self:
+        return cls(
+            id=order.id,
+            owner_id=order.owner_id,
+            status=order.status,
+            lines=[
+                OrderLineView(
+                    sku=line.sku,
+                    quantity=line.quantity,
+                    unit_price=line.unit_price.amount,
+                    total=line.total.amount,
+                )
+                for line in order.lines
+            ],
+            total=order.total.amount,
+            placed_at=order.placed_at,
+            expires_at=order.expires_at,
+            awaits_stock=order.awaits_stock,
+        )
+=== infrastructure/queries.py
+"""Read side of orders: views for a scope, keyset pages by id, newest first, lines in one extra query per page."""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from kit.authz import Scope
+from kit.pagination import CursorPage, PageRequest, page_from_rows
+from orders.application.views import OrderView
+from orders.domain.order import OrderStatus
+from orders.infrastructure.persistence.mapper import order_to_domain
+from orders.infrastructure.persistence.models import OrderModel
+from orders.infrastructure.persistence.visibility import visible
+
+
+class SqlOrderQueries:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self, order_id: uuid.UUID, scope: Scope) -> OrderView | None:
+        model = await self._session.scalar(
+            select(OrderModel).where(OrderModel.id == order_id, visible(scope)).options(selectinload(OrderModel.lines))
+        )
+        return OrderView.of(order_to_domain(model)) if model is not None else None
+
+    async def list(self, scope: Scope, page: PageRequest) -> CursorPage[OrderView]:
+        statement = (
+            select(OrderModel)
+            .where(visible(scope))
+            .options(selectinload(OrderModel.lines))
+            .order_by(OrderModel.id.desc())
+            .limit(page.limit + 1)
+        )
+        if page.after is not None:
+            statement = statement.where(OrderModel.id < page.after)
+        rows = list(await self._session.scalars(statement))
+        model_page = page_from_rows(rows, page, lambda model: model.id)
+        return CursorPage(
+            items=[OrderView.of(order_to_domain(model)) for model in model_page.items],
+            next_cursor=model_page.next_cursor,
+        )
+
+    async def overdue(self, *, expired_before: datetime, limit: int) -> list[uuid.UUID]:
+        rows = await self._session.scalars(
+            select(OrderModel.id)
+            .where(OrderModel.status == OrderStatus.PLACED, OrderModel.expires_at < expired_before)
+            .order_by(OrderModel.expires_at)
+            .limit(limit)
+        )
+        return list(rows)
+=== infrastructure/repositories.py
+"""Write side of orders: whole aggregates, loaded with their lines, saved back onto the same rows."""
+
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from kit.authz import Scope
+from orders.domain.order import Order
+from orders.infrastructure.persistence.mapper import order_to_domain, order_to_model, update_order_model
+from orders.infrastructure.persistence.models import OrderModel
+from orders.infrastructure.persistence.visibility import visible
+
+
+class SqlOrderRepository:
+    """One per unit of work. ``save`` writes onto the rows ``get`` loaded, so the order must come from ``get``."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+        self._loaded: dict[uuid.UUID, OrderModel] = {}
+
+    async def get(self, order_id: uuid.UUID, scope: Scope, *, for_update: bool = False) -> Order | None:
+        # The scope is part of the same WHERE: someone else's order is neither returned nor locked, so waiting for its
+        # owner's change cannot tell a stranger that it exists.
+        statement = (
+            select(OrderModel).where(OrderModel.id == order_id, visible(scope)).options(selectinload(OrderModel.lines))
+        )
+        if for_update:
+            # Locks the order row only; its lines change only under that lock, so they need none of their own.
+            # NO KEY UPDATE: shuts out other changers, but not inserts whose foreign key names this order (their key
+            # check takes KEY SHARE) — the id never changes, so nothing those rows rely on can move under them.
+            statement = statement.with_for_update(of=OrderModel, key_share=True)
+        model = await self._session.scalar(statement)
+        if model is None:
+            return None
+        self._loaded[model.id] = model
+        return order_to_domain(model)
+
+    async def add(self, order: Order) -> None:
+        model = order_to_model(order)
+        self._session.add(model)
+        self._loaded[order.id] = model
+
+    async def save(self, order: Order) -> None:
+        model = self._loaded.get(order.id)
+        if model is None:
+            msg = f"order {order.id} was not loaded by this repository"
+            raise RuntimeError(msg)
+        update_order_model(order, model)
+=== infrastructure/persistence/models.py
+"""ORM models of the ``ref_orders`` schema, plus the service's outbox and inbox tables.
+
+Models never leave infrastructure: the repository maps them to the ``Order`` aggregate and back.
+Orders are never deleted — an order its owner gives up is ``cancelled`` — so there is no soft-delete flag here.
+"""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import CheckConstraint, ForeignKey, Index, Numeric, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from kit.db.base import TimestampMixin, VersionMixin
+from kit.db.enums import enum_column
+from kit.messaging.inbox import inbox_table
+from kit.messaging.outbox import outbox_table
+from orders.domain.order import MAX_QUANTITY, OrderStatus
+from orders.infrastructure.persistence.base import Base
+
+# numeric(18, 2): the bound ``Money`` checks in the domain (``MAX_AMOUNT``).
+MONEY = Numeric(18, 2)
+
+
+class OrderModel(VersionMixin, TimestampMixin, Base):
+    __tablename__ = "orders"
+    __table_args__ = (
+        # The owner's list: WHERE owner_id = ? ORDER BY id DESC, keyset by id.
+        Index("ix_orders_owner_id_id", "owner_id", "id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    # In a production service: a user reference is a foreign key to the identity service's users (RESTRICT); the
+    # sample has no identity service.
+    owner_id: Mapped[uuid.UUID]
+    status: Mapped[OrderStatus] = mapped_column(enum_column(OrderStatus, name="order_status", length=32))
+    placed_at: Mapped[datetime | None]
+    expires_at: Mapped[datetime | None]
+
+    # Loaded explicitly (selectinload) wherever needed: an implicit lazy load would be a hidden query.
+    lines: Mapped[list[OrderLineModel]] = relationship(
+        back_populates="order",
+        lazy="raise",
+        cascade="all, delete-orphan",
+        order_by="OrderLineModel.position",
+    )
+
+
+# The reconciliation: WHERE status = 'placed' AND expires_at < ? ORDER BY expires_at — only orders still waiting for
+# stock are in it, so the index stays as small as the orders in flight.
+Index(
+    "ix_orders_expires_at_placed",
+    OrderModel.expires_at,
+    postgresql_where=OrderModel.status == OrderStatus.PLACED,
+)
+
+
+class OrderLineModel(Base):
+    __tablename__ = "order_lines"
+    __table_args__ = (
+        CheckConstraint(f"quantity BETWEEN 1 AND {MAX_QUANTITY}", name="quantity_range"),
+        CheckConstraint("unit_price >= 0", name="unit_price_not_negative"),
+    )
+
+    order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), primary_key=True)
+    sku: Mapped[str] = mapped_column(String(32), primary_key=True)
+    # Lines keep the order they were added in; the article alone would sort them alphabetically.
+    position: Mapped[int]
+    quantity: Mapped[int]
+    unit_price: Mapped[Decimal] = mapped_column(MONEY)
+
+    order: Mapped[OrderModel] = relationship(back_populates="lines", lazy="raise")
+
+
+OUTBOX = outbox_table(Base.metadata)
+INBOX = inbox_table(Base.metadata)
+
+# The service schema with every table registered: what migrations and drift checks compare against.
+METADATA = Base.metadata
+=== infrastructure/persistence/mapper.py
+"""Order aggregate <-> ORM rows. The only place that knows both shapes."""
+
+from orders.domain.money import Money
+from orders.domain.order import Order, OrderLine
+from orders.infrastructure.persistence.models import OrderLineModel, OrderModel
+
+
+def order_to_domain(model: OrderModel) -> Order:
+    """Rebuild the aggregate; ``lines`` must be loaded explicitly (the relationship raises on lazy access)."""
+    return Order(
+        id=model.id,
+        owner_id=model.owner_id,
+        status=model.status,
+        lines=[
+            OrderLine(sku=line.sku, quantity=line.quantity, unit_price=Money(line.unit_price)) for line in model.lines
+        ],
+        placed_at=model.placed_at,
+        expires_at=model.expires_at,
+        version=model.version,
+    )
+
+
+def order_to_model(order: Order) -> OrderModel:
+    # Identity here, everything that changes over the order's life in ``update_order_model`` — one place for it.
+    model = OrderModel(id=order.id, owner_id=order.owner_id)
+    update_order_model(order, model)
+    return model
+
+
+def update_order_model(order: Order, model: OrderModel) -> None:
+    """Carry the aggregate's state onto its row. Lines are only ever added (the domain never removes one)."""
+    model.version = order.version
+    model.status = order.status
+    model.placed_at = order.placed_at
+    model.expires_at = order.expires_at
+    # In a production service: changes of stored children are carried over or refused, never skipped by key alone,
+    # and the root is touched (updated_at) when a child change matters.
+    stored = {line.sku for line in model.lines}
+    for position, line in enumerate(order.lines):
+        if line.sku not in stored:
+            model.lines.append(
+                OrderLineModel(
+                    sku=line.sku,
+                    position=position,
+                    quantity=line.quantity,
+                    unit_price=line.unit_price.amount,
+                )
+            )
+=== infrastructure/persistence/visibility.py
+"""Which orders an actor's scope reaches, as a WHERE clause — the same for reading and for changing an order."""
+
+from sqlalchemy import ColumnElement, false, true
+
+from kit.authz import Scope, ScopeKind
+from orders.infrastructure.persistence.models import OrderModel
+
+
+def visible(scope: Scope) -> ColumnElement[bool]:
+    match scope.kind:
+        case ScopeKind.EVERYTHING:
+            return true()
+        case ScopeKind.OWNED if scope.owner_id is not None:
+            return OrderModel.owner_id == scope.owner_id
+        case _:
+            return false()
+=== presentation/http/orders.py
+"""The owner's routes: ``/v1/orders``. Thin: parse, call one use case, shape the answer."""
+
+import uuid
+from typing import Annotated
+
+from dishka.integrations.fastapi import DishkaRoute, FromDishka
+from fastapi import APIRouter, Depends, status
+
+from kit.errors import BusyError
+from kit.http.auth import AUTH_ERRORS
+from kit.http.errors import error_responses
+from kit.http.paging import page_request
+from kit.pagination import InvalidCursorError, PageRequest
+from orders.application.use_cases.commands import AddOrderLine, CancelOrder, DraftOrder, PlaceOrder
+from orders.application.use_cases.queries import GetOrder, ListOrders
+from orders.domain.errors import (
+    AmountInvalidError,
+    OrderEmptyError,
+    OrderLineTakenError,
+    OrderNotFoundError,
+    OrderStatusConflictError,
+    QuantityInvalidError,
+    SkuInvalidError,
+)
+from orders.presentation.http.schemas import DraftOrderIn, OrderLineIn, OrderOut, OrderPageOut
+
+LINE_ERRORS = (SkuInvalidError, QuantityInvalidError, AmountInvalidError, OrderLineTakenError)
+# Commands on an existing order lock it for the change: one held up past the lock limit is refused as busy.
+EXISTING_ORDER_ERRORS = (OrderNotFoundError, OrderStatusConflictError, BusyError)
+
+router = APIRouter(prefix="/orders", tags=["orders"], route_class=DishkaRoute)
+
+
+@router.post(
+    "",
+    status_code=status.HTTP_201_CREATED,
+    response_model=OrderOut,
+    responses=error_responses(*AUTH_ERRORS, *LINE_ERRORS),
+)
+async def draft_order(body: DraftOrderIn, create: FromDishka[DraftOrder]) -> OrderOut:
+    return OrderOut.of(await create([line.to_input() for line in body.lines]))
+
+
+@router.get("", response_model=OrderPageOut, responses=error_responses(*AUTH_ERRORS, InvalidCursorError))
+async def list_orders(
+    page: Annotated[PageRequest, Depends(page_request)],
+    list_orders: FromDishka[ListOrders],
+) -> OrderPageOut:
+    return OrderPageOut.of(await list_orders(page))
+
+
+@router.get("/{order_id}", response_model=OrderOut, responses=error_responses(*AUTH_ERRORS, OrderNotFoundError))
+async def get_order(order_id: uuid.UUID, get: FromDishka[GetOrder]) -> OrderOut:
+    return OrderOut.of(await get(order_id))
+
+
+@router.post(
+    "/{order_id}/lines",
+    response_model=OrderOut,
+    responses=error_responses(*AUTH_ERRORS, *LINE_ERRORS, *EXISTING_ORDER_ERRORS),
+)
+async def add_order_line(order_id: uuid.UUID, body: OrderLineIn, add: FromDishka[AddOrderLine]) -> OrderOut:
+    return OrderOut.of(await add(order_id, body.to_input()))
+
+
+@router.post(
+    "/{order_id}/place",
+    response_model=OrderOut,
+    responses=error_responses(*AUTH_ERRORS, *EXISTING_ORDER_ERRORS, OrderEmptyError),
+)
+async def place_order(order_id: uuid.UUID, place: FromDishka[PlaceOrder]) -> OrderOut:
+    return OrderOut.of(await place(order_id))
+
+
+@router.post(
+    "/{order_id}/cancel",
+    response_model=OrderOut,
+    responses=error_responses(*AUTH_ERRORS, *EXISTING_ORDER_ERRORS),
+)
+async def cancel_order(order_id: uuid.UUID, cancel: FromDishka[CancelOrder]) -> OrderOut:
+    return OrderOut.of(await cancel(order_id))
+=== presentation/http/schemas.py
+"""Request and response bodies. Input is checked here first; the domain checks the same rules again on its own."""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from kit.http.schemas import JsonInt
+from kit.pagination import CursorPage
+from orders.application.dto import OrderLineInput
+from orders.application.views import OrderLineView, OrderView
+from orders.domain.order import MAX_QUANTITY, OrderStatus
+
+Sku = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9-]{1,32}$")]
+# Money travels as a decimal string both ways ("150.50"): a JSON number is a double, and neither "two decimal places"
+# nor the bound 9999999999999999.99 survives it — the schema would round the bound up to 1e16 and let a client send
+# 2.2e-311. The pattern is the whole rule: up to 16 integer digits (``numeric(18, 2)``), up to 2 decimal places.
+Amount = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$")]
+# In a production service: a limit is a domain constant checked by the aggregate on every path; here it lives in
+# the input schema only, so adding lines one by one is not limited.
+MAX_LINES = 100
+
+
+class OrderLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    sku: Sku
+    quantity: JsonInt = Field(ge=1, le=MAX_QUANTITY)
+    # In a production service: the server sets prices (price list, lot, setting); the client sends only the price it
+    # expects, for the check that it has not changed.
+    unit_price: Amount
+
+    def to_input(self) -> OrderLineInput:
+        return OrderLineInput(sku=self.sku, quantity=self.quantity, unit_price=Decimal(self.unit_price))
+
+
+class DraftOrderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lines: list[OrderLineIn] = Field(default_factory=list[OrderLineIn], max_length=MAX_LINES)
+
+
+class OrderLineOut(BaseModel):
+    sku: str
+    quantity: int
+    unit_price: Decimal
+    total: Decimal
+
+    @classmethod
+    def of(cls, view: OrderLineView) -> Self:
+        return cls(sku=view.sku, quantity=view.quantity, unit_price=view.unit_price, total=view.total)
+
+
+class OrderOut(BaseModel):
+    id: uuid.UUID
+    owner_id: uuid.UUID
+    status: OrderStatus
+    lines: list[OrderLineOut]
+    total: Decimal
+    placed_at: datetime | None
+    expires_at: datetime | None
+
+    @classmethod
+    def of(cls, view: OrderView) -> Self:
+        return cls(
+            id=view.id,
+            owner_id=view.owner_id,
+            status=view.status,
+            lines=[OrderLineOut.of(line) for line in view.lines],
+            total=view.total,
+            placed_at=view.placed_at,
+            expires_at=view.expires_at,
+        )
+
+
+class OrderPageOut(BaseModel):
+    items: list[OrderOut]
+    next_cursor: str | None
+
+    @classmethod
+    def of(cls, page: CursorPage[OrderView]) -> Self:
+        return cls(items=[OrderOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+=== bootstrap/providers.py
+"""dishka providers of the service.
+
+Each process role assembles only those whose dependencies it has: the API has a bearer principal and no task queue,
+a consumer has the inbox and the schedule store, and so on.
+"""
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+from dishka import (
+    Provider,
+    Scope,
+    provide,  # pyright: ignore[reportUnknownVariableType] - dishka overloads leave classmethod generics unknown
+)
+from taskiq import AsyncTaskiqDecoratedTask
+
+from kit.scheduling.source import ScheduleSource
+from kit.settings import NatsSettings
+from orders.application.dto import OrderPolicy
+from orders.application.ports import ExpiryScheduler, OrderQueries, OrderRepository
+from orders.application.use_cases.commands import AddOrderLine, CancelOrder, DraftOrder, PlaceOrder
+from orders.application.use_cases.queries import GetOrder, GetOrderForStaff, ListOrders, ListOrdersForStaff
+from orders.application.use_cases.reactions import (
+    ConfirmOrder,
+    ExpireOrder,
+    ExpireOverdueOrders,
+    RejectOrder,
+    ScheduleOrderExpiry,
+)
+from orders.infrastructure.queries import SqlOrderQueries
+from orders.infrastructure.repositories import SqlOrderRepository
+from orders.infrastructure.scheduling import TaskiqExpiryScheduler
+
+
+class PersistenceProvider(Provider):
+    scope = Scope.REQUEST
+
+    orders = provide(SqlOrderRepository, provides=OrderRepository)
+    queries = provide(SqlOrderQueries, provides=OrderQueries)
+
+
+class HttpUseCasesProvider(Provider):
+    """Use cases of HTTP entries: they read the actor from ``CurrentPrincipal``."""
+
+    scope = Scope.REQUEST
+
+    def __init__(self, policy: OrderPolicy) -> None:
+        super().__init__()
+        self._policy = policy
+
+    @provide(scope=Scope.APP)
+    def policy(self) -> OrderPolicy:
+        return self._policy
+
+    create = provide(DraftOrder)
+    add_line = provide(AddOrderLine)
+    place = provide(PlaceOrder)
+    cancel = provide(CancelOrder)
+    get = provide(GetOrder)
+    list_orders = provide(ListOrders)
+    get_any = provide(GetOrderForStaff)
+    list_all = provide(ListOrdersForStaff)
+
+
+class EventReactionsProvider(Provider):
+    """Use cases of the consumer process: answers of stock and the expiry timer to arm."""
+
+    scope = Scope.REQUEST
+
+    def __init__(self, nats: NatsSettings, *, service: str, expire_task: AsyncTaskiqDecoratedTask[..., Any]) -> None:
+        super().__init__()
+        self._nats = nats
+        self._service = service
+        self._expire_task = expire_task
+
+    @provide(scope=Scope.APP)
+    async def schedule_source(self) -> AsyncIterator[ScheduleSource]:
+        source = ScheduleSource(self._nats, service=self._service)
+        await source.startup()
+        yield source
+        await source.shutdown()
+
+    @provide(scope=Scope.APP)
+    def expiry_scheduler(self, source: ScheduleSource) -> ExpiryScheduler:
+        return TaskiqExpiryScheduler(self._expire_task, source)
+
+    confirm = provide(ConfirmOrder)
+    reject = provide(RejectOrder)
+    schedule_expiry = provide(ScheduleOrderExpiry)
+
+
+class TimerReactionsProvider(Provider):
+    """Use cases of the task worker."""
+
+    scope = Scope.REQUEST
+
+    expire = provide(ExpireOrder)
+    expire_overdue = provide(ExpireOverdueOrders)
+=== bootstrap/http.py
+"""HTTP application of the service."""
+
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
+
+from dishka.integrations.fastapi import setup_dishka
+from fastapi import FastAPI
+
+from kit.db.readiness import DatabaseReadiness
+from kit.http.app import create_http_app
+from kit.http.health import ReadinessCheck
+from kit.redis import RedisReadiness
+from orders.bootstrap.container import API_PREFIX, SERVICE, http_container
+from orders.bootstrap.settings import ApiSettings, Settings
+from orders.presentation.http import admin, orders
+
+
+def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
+    container = http_container(settings, api)
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        try:
+            yield
+        finally:
+            await container.close()
+
+    async def readiness() -> Sequence[ReadinessCheck]:
+        return [await container.get(DatabaseReadiness), await container.get(RedisReadiness)]
+
+    app = create_http_app(
+        # In a production service: no "(reference)" in the title.
+        title=f"{SERVICE} (reference)",
+        version="0.1.0",
+        path_prefix=API_PREFIX,
+        http=api.http,
+        readiness=readiness,
+        lifespan=lifespan,
+    )
+    app.include_router(orders.router, prefix=f"{API_PREFIX}/v1")
+    app.include_router(admin.router, prefix=f"{API_PREFIX}/v1")
+    setup_dishka(container, app)
+    return app
+=== bootstrap/container.py
+"""Composition root: the dishka containers of the service's process roles."""
+
+from collections.abc import Mapping
+from typing import Any
+
+from dishka import AsyncContainer, Provider, make_async_container
+from dishka.integrations.fastapi import FastapiProvider
+from dishka_faststream import FastStreamProvider
+from taskiq import AsyncTaskiqDecoratedTask
+
+from kit.errors import AppError
+from kit.ioc import (
+    AuthProvider,
+    DatabaseProvider,
+    HttpPrincipalProvider,
+    InboxProvider,
+    OutboxProvider,
+    RedisProvider,
+    RuntimeProvider,
+)
+from kit.settings import NatsSettings
+from orders.bootstrap.providers import (
+    EventReactionsProvider,
+    HttpUseCasesProvider,
+    PersistenceProvider,
+    TimerReactionsProvider,
+)
+from orders.bootstrap.settings import ApiSettings, Settings
+from orders.infrastructure.persistence.models import INBOX, OUTBOX
+from orders.presentation.messaging import SUBJECTS
+
+SERVICE = "orders"
+# Public path prefix on the shared host; the gateway forwards it unchanged (deploy: route.pathPrefix).
+API_PREFIX = "/api/orders"
+
+# Constraint name -> domain error. Every invariant the database guards is checked by the domain first, so no
+# violation is expected here; one that happens anyway is a defect and stays 500 on purpose.
+CONSTRAINT_ERRORS: Mapping[str, type[AppError]] = {}
+
+
+def _common(settings: Settings, role: str) -> list[Provider]:
+    return [
+        RuntimeProvider(),
+        DatabaseProvider(settings.postgres, application_name=f"{SERVICE}-{role}", constraint_errors=CONSTRAINT_ERRORS),
+        PersistenceProvider(),
+        OutboxProvider(OUTBOX, SUBJECTS),
+    ]
+
+
+def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
+    return make_async_container(
+        *_common(settings, "api"),
+        RedisProvider(api.redis),
+        AuthProvider(api.auth),
+        HttpPrincipalProvider(),
+        FastapiProvider(),
+        HttpUseCasesProvider(api.orders.policy()),
+    )
+
+
+def consumer_container(
+    settings: Settings,
+    nats: NatsSettings,
+    expire_task: AsyncTaskiqDecoratedTask[..., Any],
+) -> AsyncContainer:
+    return make_async_container(
+        *_common(settings, "consumer"),
+        FastStreamProvider(),
+        InboxProvider(INBOX),
+        EventReactionsProvider(nats, service=SERVICE, expire_task=expire_task),
+    )
+
+
+def worker_container(settings: Settings) -> AsyncContainer:
+    return make_async_container(*_common(settings, "worker"), TimerReactionsProvider())
+=== domain/errors.py
+"""Errors of the orders domain: each refines a kit category, so the HTTP layer maps it without knowing the domain."""
+
+from kit.errors import ConflictError, NotFoundError, RuleViolationError, ValidationFailedError
+
+
+class AmountInvalidError(ValidationFailedError):
+    code = "amount_invalid"
+    default_message = "Сумма должна быть неотрицательной, с точностью до тыйына и не больше допустимой"
+
+
+class QuantityInvalidError(ValidationFailedError):
+    code = "quantity_invalid"
+    default_message = "Количество должно быть от 1 до 10 000"
+
+
+class SkuInvalidError(ValidationFailedError):
+    code = "sku_invalid"
+    default_message = "Артикул: от 1 до 32 символов — заглавные латинские буквы, цифры и дефис"
+
+
+class OrderLineTakenError(ConflictError):
+    code = "order_line_taken"
+    default_message = "Позиция с этим артикулом уже есть в заказе"
+
+
+class OrderStatusConflictError(ConflictError):
+    """The action is not available in the current status; ``extra["status"]`` names it."""
+
+    code = "order_status_conflict"
+    default_message = "Действие недоступно в текущем статусе заказа"
+
+
+class OrderEmptyError(RuleViolationError):
+    code = "order_empty"
+    default_message = "Нельзя оформить заказ без позиций"
+
+
+class OrderNotDueError(RuleViolationError):
+    code = "order_not_due"
+    default_message = "Срок заказа ещё не истёк"
+
+
+class OrderNotFoundError(NotFoundError):
+    """No such order, or it belongs to someone else: from outside the two look the same."""
+
+    code = "order_not_found"
+    default_message = "Заказ не найден"
+.:
+__init__.py
+__main__.py
+application
+bootstrap
+domain
+infrastructure
+presentation
+py.typed
+
+./application:
+__init__.py
+dto.py
+permissions.py
+ports.py
+use_cases
+views.py
+
+./application/use_cases:
+__init__.py
+commands.py
+queries.py
+reactions.py
+
+./bootstrap:
+__init__.py
+container.py
+http.py
+processes.py
+providers.py
+settings.py
+
+./domain:
+__init__.py
+errors.py
+events.py
+money.py
+order.py
+
+./infrastructure:
+__init__.py
+persistence
+queries.py
+repositories.py
+scheduling.py
+
+./infrastructure/persistence:
+__init__.py
+base.py
+mapper.py
+models.py
+visibility.py
+
+./presentation:
+__init__.py
+consumers.py
+http
+messaging.py
+tasks.py
+
