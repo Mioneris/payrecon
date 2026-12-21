@@ -6,6 +6,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Self
 
+from shop.domain.ledger import LedgerEntry, LedgerEntryKind
+from shop.domain.money import CURRENCY
 from shop.domain.order import Order, OrderStatus
 from shop.domain.product import Product
 
@@ -46,6 +48,37 @@ class OrderView:
             status=order.status,
             created_at=order.created_at,
             paid_at=order.paid_at,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class AccountView:
+    balance: Decimal
+    currency: str = CURRENCY
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerEntryView:
+    """``amount`` is signed: a debit is negative (D-0015)."""
+
+    id: uuid.UUID
+    kind: LedgerEntryKind
+    amount: Decimal
+    balance_after: Decimal
+    order_id: uuid.UUID | None
+    top_up_id: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def of(cls, entry: LedgerEntry) -> Self:
+        return cls(
+            id=entry.id,
+            kind=entry.kind,
+            amount=entry.delta,
+            balance_after=entry.balance_after.amount,
+            order_id=entry.order_id,
+            top_up_id=entry.top_up_id,
+            created_at=entry.created_at,
         )
 
 
