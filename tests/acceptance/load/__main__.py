@@ -4,7 +4,6 @@ drain and the invariants; the report of each level and the summary; exit 1 when 
 
 import argparse
 import asyncio
-import math
 import os
 import secrets
 import sys
@@ -18,7 +17,6 @@ from load.report import Outcome, Summary, render_level, render_summary
 from load.runner import (
     DRAIN_CONCURRENCY,
     REQUEST_TIMEOUT_S,
-    USERS_PER_PROCESS,
     Clients,
     Customer,
     Level,
@@ -56,19 +54,15 @@ def _levels(text: str) -> list[int]:
 
 def _args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m load", description=__doc__)
-    parser.add_argument("--levels", type=_levels, default=[10, 50, 150], help="users at once, per level (10,50,150)")
+    parser.add_argument(
+        "--levels", type=_levels, default=[10, 50, 150, 1000], help="users at once, per level (10,50,150,1000)"
+    )
     parser.add_argument("--duration", type=float, default=30, help="seconds of each burst (default 30)")
     parser.add_argument("--hot", type=int, default=None, help="users on the hot account (default max(2, level // 5))")
     parser.add_argument("--p95-ms", type=float, default=500, help="budget of p95 on the first level (default 500)")
-    parser.add_argument(
-        "--users-per-process",
-        type=int,
-        default=USERS_PER_PROCESS,
-        help=f"users one generator process drives at most (default {USERS_PER_PROCESS})",
-    )
     args = parser.parse_args(argv)
-    if args.duration <= 0 or args.users_per_process < 1:
-        parser.error("duration is positive, users per process at least 1")
+    if args.duration <= 0:
+        parser.error("duration is positive")
     if args.hot is not None and not 1 <= args.hot < min(args.levels):
         parser.error("hot is at least 1 and below the smallest level")
     return args
@@ -84,7 +78,6 @@ class Run:
     conninfo: str
     target: Target
     duration_s: float
-    users_per_process: int
 
 
 async def _level(clients: Clients, run: Run, users: int, hot_users: int) -> Outcome:
@@ -94,7 +87,7 @@ async def _level(clients: Clients, run: Run, users: int, hot_users: int) -> Outc
     customers = [Customer(i, h, hot=False) for i, h in zip(ids[:-1], headers[:-1], strict=True)]
     customers.append(Customer(ids[-1], headers[-1], hot=True))
     level = Level(users=users, hot_users=hot_users, customers=customers)
-    generator_cpu = await burst(level, run.target, run.duration_s, math.ceil(users / run.users_per_process))
+    generator_cpu = await burst(level, run.target, run.duration_s)
     recovered = await recovery(clients, customers[0])
     drained = await drain(clients, level)
     violations = await invariants.check(clients.shop, customers)
@@ -118,7 +111,7 @@ async def ladder(args: argparse.Namespace) -> bool:
     ):
         clients = Clients(shop, paymock, {"Authorization": f"Bearer {_env('SHOP_PANEL_KEY')}"})
         target = Target(shop_url, paymock_url, await product_id(shop))
-        run = Run(secrets.token_hex(4), conninfo, target, args.duration, args.users_per_process)
+        run = Run(secrets.token_hex(4), conninfo, target, args.duration)
         summaries: list[Summary] = []
         for index, users in enumerate(args.levels):
             hot_users = _hot_users(args, users)
@@ -140,6 +133,5 @@ async def ladder(args: argparse.Namespace) -> bool:
     return all(s.passed for s in summaries)
 
 
-# The guard is needed: the generator processes are spawned and import this module again.
 if __name__ == "__main__":
     sys.exit(0 if asyncio.run(ladder(_args(sys.argv[1:]))) else 1)

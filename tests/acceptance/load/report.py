@@ -25,8 +25,6 @@ from load.runner import (
 SERVER_ERROR = 500
 UNAVAILABLE = 503
 EXPECTED = frozenset({OK, INSUFFICIENT_FUNDS})
-# A generator process this busy delays its own requests: the latencies of the level overstate the service.
-GENERATOR_SATURATED = 0.9
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,7 +33,7 @@ class Outcome:
     recovery: Recovery
     drain: Drain
     violations: list[str]
-    generator_cpu: list[float]
+    generator_cpu: float  # cores the Go generator used over the burst
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,10 +137,9 @@ def render_level(outcome: Outcome, p95_budget_ms: float | None, header: list[str
     rows = [_row(name, level, endpoint=name) for name in ENDPOINTS]
     rows.append(_row("TOTAL", level))
     rows.append(_row("hot account (all)", level, hot=True))
-    shares = ", ".join(f"{share:.2f}" for share in outcome.generator_cpu)
     lines = [
         *header,
-        f"generator: {len(outcome.generator_cpu)} processes, CPU per process (cores): {shares}",
+        f"generator (Go, D-0044): {outcome.generator_cpu:.2f} cores of CPU over the burst",
         f"measured window: {level.window_s:.1f} s",
         "",
     ]
@@ -179,11 +176,6 @@ def render_level(outcome: Outcome, p95_budget_ms: float | None, header: list[str
     lines.append(
         "gate: 0 unexpected, 0 5xx other than 503, 0 abandoned, every paid top-up credited, I1-I3, recovered, " + budget
     )
-    if max(outcome.generator_cpu, default=0.0) >= GENERATOR_SATURATED:
-        lines.append(
-            f"WARNING: a generator process at >= {GENERATOR_SATURATED} of a core — latencies overstate the service; "
-            "lower --users-per-process"
-        )
     lines.append("verdict: PASS" if not reasons else "verdict: FAIL")
     lines.extend(f"  - {reason}" for reason in reasons)
     total = rows[len(ENDPOINTS)]
