@@ -259,6 +259,10 @@ services:
     image: payrecon-frontend:${IMAGE_TAG:-dev}
     ports:
       - "${PUBLISH_FRONTEND_PORT:-8080}:8080"
+    # nginx puts these on /panel/api/ (D-0040); the same defaults as shop-api and paymock-api.
+    environment:
+      SHOP_PANEL_KEY: ${SHOP_PANEL_KEY:-pk_payrecon_dev_panel_key}
+      PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
     healthcheck:
       test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/"]
       interval: 2s
