@@ -1,5 +1,5 @@
-# Frontend gates: lint, type-checked build, no merchant key in the bundle, the image builds. The same commands run
-# locally from frontend/.
+# Frontend gates: lint, type-checked build, no key in the bundle or the image, the image builds and its nginx template
+# renders into a valid config. The same commands run locally from frontend/.
 name: frontend
 
 on:
@@ -37,8 +37,13 @@ jobs:
         run: npm run lint
       - name: build
         run: npm run build
-      # The merchant key lives only in paymock-api's environment; the dev route that uses it is never bundled.
-      - name: no merchant key in bundle
-        run: if grep -r sk_test dist; then exit 1; fi
+      # Panel keys live only in the proxies' environment (D-0040): neither the merchant key nor the panel key is bundled.
+      - name: no keys in bundle
+        run: if grep -rE 'sk_test|pk_payrecon' dist; then exit 1; fi
       - name: image
         run: docker build -t payrecon-frontend:ci .
+      - name: no keys in image
+        run: docker run --rm --entrypoint sh payrecon-frontend:ci -c 'if grep -rE "sk_test|pk_payrecon" /usr/share/nginx/html /etc/nginx; then exit 1; fi'
+      # The entrypoint renders nginx/default.conf.template with the keys from env; dummy values are enough for nginx -t.
+      - name: nginx config
+        run: docker run --rm -e SHOP_PANEL_KEY=ci -e PAYMOCK_MERCHANT_API_KEY=ci payrecon-frontend:ci nginx -t

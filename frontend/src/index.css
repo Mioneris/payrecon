@@ -461,6 +461,10 @@ a {
   padding: 0.9rem 1.1rem;
 }
 
+.ledger__row--top-up {
+  grid-template-columns: 1fr auto 16rem;
+}
+
 .ledger__reason {
   font-weight: 600;
 }
@@ -620,6 +624,7 @@ a {
 
 .mark {
   display: inline-block;
+  white-space: nowrap;
   padding: 0.05rem 0.5rem;
   border-radius: 999px;
   font-size: 0.8rem;
@@ -762,7 +767,7 @@ a {
 
 .rule-form {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
   gap: 0.75rem;
   align-items: end;
   margin-top: 0.75rem;
@@ -797,10 +802,6 @@ a {
 }
 
 @media (max-width: 640px) {
-  .rule-form {
-    grid-template-columns: 1fr;
-  }
-
   .order__row {
     grid-template-columns: 1fr auto;
   }

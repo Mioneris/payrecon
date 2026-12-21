@@ -153,7 +153,7 @@ function TopUpList({ offset, onPage }: ListProps) {
       {(page) => (
         <ul className="ledger">
           {page.items.map((topUp) => (
-            <li key={topUp.id} className="card ledger__row">
+            <li key={topUp.id} className="card ledger__row ledger__row--top-up">
               <div>
                 <div className="ledger__reason">Пополнение</div>
                 <div className="muted ledger__meta">{dateFormat.format(new Date(topUp.created_at))}</div>

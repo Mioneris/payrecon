@@ -31,14 +31,16 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const ANY_EVENT = ''
 
 const timeFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' })
+// The log is wide: its rows show the time, the full date is on hover.
+const clockFormat = new Intl.DateTimeFormat('ru-RU', { timeStyle: 'medium' })
 
 type FaultModeValue = (typeof FaultMode)[keyof typeof FaultMode]
 type EventTypeValue = (typeof EventType)[keyof typeof EventType]
 
 const MODE_TEXT: Record<FaultModeValue, string> = {
-  [FaultMode.DELIVER]: 'deliver — доставить как обычно',
-  [FaultMode.DROP]: 'drop — потерять вебхук',
-  [FaultMode.DELAY]: 'delay — задержать первую попытку',
+  [FaultMode.DELIVER]: 'deliver — как обычно',
+  [FaultMode.DROP]: 'drop — потерять',
+  [FaultMode.DELAY]: 'delay — задержать',
 }
 
 const EVENT_TYPES: readonly EventTypeValue[] = [
@@ -171,15 +173,6 @@ function Rules() {
               ))}
             </select>
           </label>
-          <label className="field field--wide">
-            <span className="field__label">Платёж (id со страницы пополнения; пусто — любой)</span>
-            <input
-              className="input input--mono"
-              placeholder="0192f4a0-7c40-7b20-9c3e-6f7a8b9c0d1e"
-              value={fields.paymentId}
-              onChange={(e) => set('paymentId', e.target.value)}
-            />
-          </label>
           <label className="field">
             <span className="field__label">Сколько раз (пусто — бессрочно)</span>
             <input
@@ -187,6 +180,15 @@ function Rules() {
               inputMode="numeric"
               value={fields.remaining}
               onChange={(e) => set('remaining', e.target.value)}
+            />
+          </label>
+          <label className="field field--wide">
+            <span className="field__label">Платёж (id со страницы пополнения; пусто — любой)</span>
+            <input
+              className="input input--mono"
+              placeholder="0192f4a0-7c40-7b20-9c3e-6f7a8b9c0d1e"
+              value={fields.paymentId}
+              onChange={(e) => set('paymentId', e.target.value)}
             />
           </label>
           <div className="rule-form__submit">
@@ -327,7 +329,7 @@ function DeliveryLog() {
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Создана</th>
+                    <th>Время</th>
                     <th>Событие</th>
                     <th>Платёж</th>
                     <th>Как</th>
@@ -341,7 +343,9 @@ function DeliveryLog() {
                 <tbody>
                   {state.page.items.map((delivery) => (
                     <tr key={delivery.id}>
-                      <td>{timeFormat.format(new Date(delivery.created_at))}</td>
+                      <td title={timeFormat.format(new Date(delivery.created_at))}>
+                        {clockFormat.format(new Date(delivery.created_at))}
+                      </td>
                       <td>{delivery.event_type}</td>
                       <td>
                         <ShortId id={delivery.payment_id} />
@@ -367,9 +371,10 @@ function DeliveryLog() {
                             type="button"
                             className="button button--link"
                             disabled={redelivering === delivery.id}
+                            title="Доставить событие ещё раз, мимо правил сбоя"
                             onClick={() => void sendAgain(delivery)}
                           >
-                            Доставить повторно
+                            Повторить
                           </button>
                         )}
                       </td>
@@ -393,7 +398,7 @@ function DeliveryState({ delivery }: { delivery: Delivery }) {
         <span className="tone tone--warn">
           ждёт попытки
           {delivery.next_attempt_at !== null && (
-            <span className="muted"> ~{timeFormat.format(new Date(delivery.next_attempt_at))}</span>
+            <span className="muted"> ~{clockFormat.format(new Date(delivery.next_attempt_at))}</span>
           )}
         </span>
       )
