@@ -234,6 +234,14 @@ class ReconciliationQueries(Protocol):
     async def count_items(self, run_id: uuid.UUID, action: ReconciliationAction | None) -> int: ...
 
 
+class PanelAccess(Protocol):
+    """Whether the caller is the shop's panel (D-0033): its key, not a customer's token."""
+
+    async def check(self) -> None:
+        """Nothing when it is; ``PanelKeyMissingError`` or ``PanelKeyInvalidError`` otherwise."""
+        ...
+
+
 class InboxMarks(Protocol):
     """Technical marks of applied events: kept for the retention, then deleted (D-0030)."""
 

@@ -260,6 +260,30 @@ class PaymentReport:
     currency: str
 
 
+def payment_report(event: OperatorEvent) -> PaymentReport | None:
+    """What an operator's event reports about a top-up of the shop; ``None`` — not about one.
+
+    ``None`` is an unknown type, or a payment whose merchant reference is no top-up's id. Shared by every channel that
+    reads events (I4): the webhook and the reconciliation tell the same events apart the same way.
+    """
+    log = {"event_id": str(event.event_id), "type": event.type, "merchant_reference": event.merchant_reference}
+    if event.outcome is None:
+        logger.warning("operator event of an unknown type", extra=log)
+        return None
+    try:
+        top_up_id = uuid.UUID(event.merchant_reference)
+    except ValueError:
+        logger.warning("operator event names no top-up of the shop", extra=log)
+        return None
+    return PaymentReport(
+        top_up_id=top_up_id,
+        payment_id=event.payment_id,
+        outcome=event.outcome,
+        amount=event.amount,
+        currency=event.currency,
+    )
+
+
 class SettleTopUp:
     """Apply the operator's report to a top-up, inside the caller's unit of work: one path for every channel (I4).
 
@@ -285,7 +309,10 @@ class SettleTopUp:
         self._ids = ids
         self._clock = clock
 
-    async def __call__(self, report: PaymentReport, *, credited_via: CreditedVia) -> SettlementOutcome:
+    async def __call__(
+        self, report: PaymentReport, *, credited_via: CreditedVia, run_id: uuid.UUID | None = None
+    ) -> SettlementOutcome:
+        """``run_id`` names the reconciliation run that settles the report; the webhook gives none."""
         log = {"top_up_id": str(report.top_up_id), "payment_id": str(report.payment_id)}
         # Unlocked: whose top-up it is decides which account to lock first; the owner and the sum never change.
         found = await self._top_ups.get(report.top_up_id)
@@ -305,7 +332,7 @@ class SettleTopUp:
             return SettlementOutcome.LATE
         now = self._clock.now()
         if account is not None:
-            await self._credit(account, top_up, report, credited_via=credited_via, now=now)
+            await self._credit(account, top_up, report, credited_via=credited_via, run_id=run_id, now=now)
         elif report.outcome is PaymentOutcome.FAILED:
             top_up.fail(payment_id=report.payment_id, now=now)
         else:
@@ -319,8 +346,15 @@ class SettleTopUp:
             raise AccountNotFoundError(extra={"customer_id": str(top_up.customer_id)})
         return account
 
-    async def _credit(
-        self, account: Account, top_up: TopUp, report: PaymentReport, *, credited_via: CreditedVia, now: datetime
+    async def _credit(  # noqa: PLR0913 - the report and how it is credited
+        self,
+        account: Account,
+        top_up: TopUp,
+        report: PaymentReport,
+        *,
+        credited_via: CreditedVia,
+        run_id: uuid.UUID | None,
+        now: datetime,
     ) -> None:
         entry = account.credit(top_up.amount, top_up_id=top_up.id, entry_id=self._ids.new_id(), now=now)
         if not await self._ledger.add_if_absent(entry):
@@ -328,7 +362,7 @@ class SettleTopUp:
             msg = f"top-up {top_up.id} is {top_up.status} but its credit is stored"
             raise RuntimeError(msg)
         await self._accounts.save(account)
-        top_up.succeed(credited_via=credited_via, payment_id=report.payment_id, now=now)
+        top_up.succeed(credited_via=credited_via, payment_id=report.payment_id, now=now, run_id=run_id)
 
 
 class ReceiveOperatorWebhook:
@@ -379,22 +413,9 @@ class ReceiveOperatorWebhook:
             return WebhookOutcome.REJECTED
         if not await self._inbox.accept(consumer=OPERATOR_WEBHOOK_CONSUMER, event_id=event.event_id):
             return WebhookOutcome.DUPLICATE
-        log = {"event_id": str(event.event_id), "type": event.type, "merchant_reference": event.merchant_reference}
-        if event.outcome is None:
-            logger.warning("operator event of an unknown type", extra=log)
+        report = payment_report(event)
+        if report is None:
             return WebhookOutcome.REJECTED
-        try:
-            top_up_id = uuid.UUID(event.merchant_reference)
-        except ValueError:
-            logger.warning("operator event names no top-up of the shop", extra=log)
-            return WebhookOutcome.REJECTED
-        report = PaymentReport(
-            top_up_id=top_up_id,
-            payment_id=event.payment_id,
-            outcome=event.outcome,
-            amount=event.amount,
-            currency=event.currency,
-        )
         settled = await self._settle(report, credited_via=CreditedVia.WEBHOOK)
         return {
             SettlementOutcome.APPLIED: WebhookOutcome.APPLIED,
