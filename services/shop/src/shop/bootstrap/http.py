@@ -11,10 +11,11 @@ from kit.http.app import create_http_app
 from kit.http.health import ReadinessCheck
 from shop.bootstrap.container import API_PREFIX, SERVICE, http_container
 from shop.bootstrap.settings import ApiSettings, Settings
+from shop.presentation.http import demo, orders, products
 
 
 def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
-    container = http_container(settings)
+    container = http_container(settings, api)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -34,5 +35,7 @@ def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
         readiness=readiness,
         lifespan=lifespan,
     )
+    for router in (demo.router, products.router, orders.router):
+        app.include_router(router, prefix=f"{API_PREFIX}/v1")
     setup_dishka(container, app)
     return app
