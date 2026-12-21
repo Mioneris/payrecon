@@ -1,4 +1,5 @@
-# Dev environment: PostgreSQL, NATS JetStream, one-shot migrations and the API of every service.
+# Dev environment: PostgreSQL, NATS JetStream, one-shot migrations, the API of every service and the background roles
+# of paymock (worker and one scheduler: webhook deliveries and payment expiry, D-0024).
 #   docker compose up -d --build --wait
 # Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
 
@@ -25,6 +26,21 @@ x-paymock-image: &paymock-image
     args:
       SERVICE: paymock
   image: payrecon-paymock:dev
+
+# The retry schedule of webhooks: the worker runs it, the API shows max_attempts in the journal.
+x-paymock-delivery-env: &paymock-delivery-env
+  PAYMOCK_WEBHOOK_TIMEOUT_S: ${PAYMOCK_WEBHOOK_TIMEOUT_S:-5}
+  PAYMOCK_WEBHOOK_CONNECT_TIMEOUT_S: ${PAYMOCK_WEBHOOK_CONNECT_TIMEOUT_S:-2}
+  PAYMOCK_WEBHOOK_RETRY_DELAYS_S: ${PAYMOCK_WEBHOOK_RETRY_DELAYS_S:-[10,60,300,1800]}
+
+# A background role has no HTTP: the probe checks the heartbeat file its event loop renews (kit.heartbeat).
+x-heartbeat: &heartbeat
+  healthcheck:
+    test: ["CMD", "python", "-m", "kit.heartbeat"]
+    interval: 10s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
 
 # Migrations of a service: run once, exit 0. Two services migrate in parallel safely: separate schemas and
 # separate advisory-lock keys (alembic:<schema>).
@@ -95,7 +111,7 @@ services:
     <<: *paymock-image
     command: ["api"]
     environment:
-      <<: *postgres-env
+      <<: [*postgres-env, *paymock-delivery-env]
       # The one merchant (the shop) and how long a payment can be paid. Dev values, not secrets.
       PAYMOCK_MERCHANT_ID: ${PAYMOCK_MERCHANT_ID:-0193f1d2-7c00-7000-8000-000000000001}
       PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
@@ -110,6 +126,37 @@ services:
     depends_on:
       migrate-paymock:
         condition: service_completed_successfully
+
+  # Sends webhooks and expires unpaid payments; any number of replicas.
+  paymock-worker:
+    <<: [*paymock-image, *heartbeat]
+    command: ["worker"]
+    environment:
+      <<: [*postgres-env, *paymock-delivery-env]
+      NATS_HOST: nats
+      # The shop's webhook endpoint arrives in 4.1: until then deliveries end `failed`. Dev secret, not a real one.
+      PAYMOCK_MERCHANT_WEBHOOK_URL: ${PAYMOCK_MERCHANT_WEBHOOK_URL:-http://shop-api:8000/api/shop/v1/webhooks/operator}
+      PAYMOCK_MERCHANT_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
+    depends_on:
+      migrate-paymock:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+
+  # Kicks the periodic polls (deliveries every second, expiry every two). Exactly one replica: Taskiq elects no
+  # leader, a second one would double every poll.
+  paymock-scheduler:
+    <<: [*paymock-image, *heartbeat]
+    command: ["scheduler"]
+    environment:
+      # Every role reads the database and logging settings at start, the scheduler included.
+      <<: *postgres-env
+      NATS_HOST: nats
+    deploy:
+      replicas: 1
+    depends_on:
+      nats:
+        condition: service_healthy
 
   # Black-box acceptance against this compose (D-0007), outside a plain `up`:
   #   docker compose up -d --wait && docker compose --profile acceptance run --rm acceptance
