@@ -6,8 +6,9 @@ from dishka import AsyncContainer, Provider, make_async_container
 from dishka.integrations.fastapi import FastapiProvider
 
 from kit.errors import AppError
-from kit.ioc import DatabaseProvider, RuntimeProvider
-from shop.bootstrap.settings import Settings
+from kit.ioc import DatabaseProvider, HttpPrincipalProvider, RuntimeProvider
+from shop.bootstrap.providers import DemoAuthProvider, HttpUseCasesProvider, PersistenceProvider
+from shop.bootstrap.settings import ApiSettings, Settings
 
 SERVICE = "shop"
 # Public path prefix on the shared host; the gateway forwards it unchanged.
@@ -22,8 +23,17 @@ def _common(settings: Settings, role: str) -> list[Provider]:
     return [
         RuntimeProvider(),
         DatabaseProvider(settings.postgres, application_name=f"{SERVICE}-{role}", constraint_errors=CONSTRAINT_ERRORS),
+        PersistenceProvider(),
     ]
 
 
-def http_container(settings: Settings) -> AsyncContainer:
-    return make_async_container(*_common(settings, "api"), FastapiProvider())
+def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
+    # The kit's AuthProvider is not used: it verifies with configured public keys against Redis, while the shop
+    # signs its own tokens with a key made in memory and revokes nothing (D-0013).
+    return make_async_container(
+        *_common(settings, "api"),
+        DemoAuthProvider(api.demo_auth),
+        HttpPrincipalProvider(),
+        FastapiProvider(),
+        HttpUseCasesProvider(),
+    )

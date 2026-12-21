@@ -1,0 +1,110 @@
+"""Request and response bodies.
+
+Money leaves as a decimal string with two places (``"80.00"``): a JSON number is a double. No body carries money in:
+the server takes an order's amount from the catalog, so ``extra="forbid"`` refuses a client's ``amount`` or ``price``.
+"""
+
+import uuid
+from datetime import datetime
+from decimal import Decimal
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict
+
+from kit.pagination import CursorPage
+from shop.application.views import CustomerView, LoginView, OrderView, ProductView
+from shop.domain.order import OrderStatus
+
+
+class DemoLoginIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    customer_id: uuid.UUID
+
+
+class CustomerOut(BaseModel):
+    id: uuid.UUID
+    name: str
+
+    @classmethod
+    def of(cls, view: CustomerView) -> Self:
+        return cls(id=view.id, name=view.name)
+
+
+class CustomerPageOut(BaseModel):
+    items: list[CustomerOut]
+    next_cursor: str | None
+
+    @classmethod
+    def of(cls, page: CursorPage[CustomerView]) -> Self:
+        return cls(items=[CustomerOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+
+
+class AccessTokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"  # noqa: S105 - the OAuth token type, not a secret
+    expires_in: int
+    customer: CustomerOut
+
+    @classmethod
+    def of(cls, view: LoginView) -> Self:
+        return cls(
+            access_token=view.token.access_token,
+            expires_in=view.token.expires_in,
+            customer=CustomerOut.of(view.customer),
+        )
+
+
+class ProductOut(BaseModel):
+    id: uuid.UUID
+    sku: str
+    title: str
+    price: Decimal
+
+    @classmethod
+    def of(cls, view: ProductView) -> Self:
+        return cls(id=view.id, sku=view.sku, title=view.title, price=view.price)
+
+
+class ProductPageOut(BaseModel):
+    items: list[ProductOut]
+    next_cursor: str | None
+
+    @classmethod
+    def of(cls, page: CursorPage[ProductView]) -> Self:
+        return cls(items=[ProductOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+
+
+class PlaceOrderIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: uuid.UUID
+
+
+class OrderOut(BaseModel):
+    id: uuid.UUID
+    product_id: uuid.UUID
+    amount: Decimal
+    status: OrderStatus
+    created_at: datetime
+    paid_at: datetime | None
+
+    @classmethod
+    def of(cls, view: OrderView) -> Self:
+        return cls(
+            id=view.id,
+            product_id=view.product_id,
+            amount=view.amount,
+            status=view.status,
+            created_at=view.created_at,
+            paid_at=view.paid_at,
+        )
+
+
+class OrderPageOut(BaseModel):
+    items: list[OrderOut]
+    next_cursor: str | None
+
+    @classmethod
+    def of(cls, page: CursorPage[OrderView]) -> Self:
+        return cls(items=[OrderOut.of(view) for view in page.items], next_cursor=page.next_cursor)

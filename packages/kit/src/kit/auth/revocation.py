@@ -1,7 +1,8 @@
 """Revocation of live tokens: an account's tokens issued up to a moment stop working.
 
-Identity sets ``identity:revoked_user:{id}`` to the revocation moment R (whole Unix seconds) whenever the account's
-sessions end — blocking, deletion, a new phone or password, a revoked role — for at least the access token lifetime.
+The service that issues the tokens sets ``auth:revoked_user:{id}`` to the revocation moment R (whole Unix seconds)
+whenever the account's sessions end — blocking, deletion, a new phone or password, a revoked role — for at least the
+access token lifetime.
 Every service checks it after the signature: a token issued at or before R is refused, one issued later passes, so a
 user who signs in again is not locked out while the mark lives. The whole second R is refused: failing closed costs a
 sign-in, failing open would let a stolen token through. For the same reason an unreachable Redis refuses the token
@@ -47,7 +48,17 @@ class RevocationList(Protocol):
 
 
 def revoked_user_key(user_id: uuid.UUID) -> str:
-    return f"identity:revoked_user:{user_id}"
+    return f"auth:revoked_user:{user_id}"
+
+
+class NoRevocations:
+    """A revocation list of an issuer that never revokes: every genuine token stands until it expires.
+
+    For a service whose tokens nothing revokes (no account blocking, no sign-out) and which keeps no Redis for it.
+    """
+
+    async def revoked_at(self, user_id: uuid.UUID) -> float | None:  # noqa: ARG002 - the protocol's signature
+        return None
 
 
 class RedisRevocationList:
