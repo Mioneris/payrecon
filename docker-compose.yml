@@ -1,0 +1,101 @@
+# Dev environment: PostgreSQL, NATS JetStream, one-shot migrations and the API of every service.
+#   docker compose up -d --build
+# Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
+
+name: payrecon
+
+x-postgres-env: &postgres-env
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: ${POSTGRES_DB:-payrecon}
+  POSTGRES_USER: ${POSTGRES_USER:-payrecon}
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payrecon}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+
+x-shop-image: &shop-image
+  build:
+    context: .
+    args:
+      SERVICE: shop
+  image: payrecon-shop:dev
+
+x-paymock-image: &paymock-image
+  build:
+    context: .
+    args:
+      SERVICE: paymock
+  image: payrecon-paymock:dev
+
+# Migrations of a service: run once, exit 0. Two services migrate in parallel safely: separate schemas and
+# separate advisory-lock keys (alembic:<schema>).
+x-migrate: &migrate
+  entrypoint: ["alembic", "-c", "/app/alembic.ini"]
+  command: ["upgrade", "head"]
+  restart: "no"
+  environment: *postgres-env
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-payrecon}
+      POSTGRES_USER: ${POSTGRES_USER:-payrecon}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payrecon}
+    # 18+: PGDATA is /var/lib/postgresql/18/docker, the volume is mounted one level up.
+    volumes:
+      - pgdata:/var/lib/postgresql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  nats:
+    image: nats:2.11-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    volumes:
+      - natsdata:/data
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate-shop:
+    <<: [*shop-image, *migrate]
+
+  migrate-paymock:
+    <<: [*paymock-image, *migrate]
+
+  # The API does not publish to NATS, so it neither waits for nor checks the broker.
+  shop-api:
+    <<: *shop-image
+    command: ["api"]
+    environment: *postgres-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      migrate-shop:
+        condition: service_completed_successfully
+
+  paymock-api:
+    <<: *paymock-image
+    command: ["api"]
+    environment: *postgres-env
+    ports:
+      - "8001:8000"
+    depends_on:
+      migrate-paymock:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  natsdata:
