@@ -7,7 +7,8 @@ from dishka.integrations.fastapi import FastapiProvider
 
 from kit.errors import AppError
 from kit.ioc import DatabaseProvider, RuntimeProvider
-from paymock.bootstrap.settings import Settings
+from paymock.bootstrap.providers import HttpMerchantProvider, HttpUseCasesProvider, PersistenceProvider
+from paymock.bootstrap.settings import ApiSettings, Settings
 
 SERVICE = "paymock"
 # Public path prefix on the shared host; the gateway forwards it unchanged.
@@ -22,8 +23,14 @@ def _common(settings: Settings, role: str) -> list[Provider]:
     return [
         RuntimeProvider(),
         DatabaseProvider(settings.postgres, application_name=f"{SERVICE}-{role}", constraint_errors=CONSTRAINT_ERRORS),
+        PersistenceProvider(),
     ]
 
 
-def http_container(settings: Settings) -> AsyncContainer:
-    return make_async_container(*_common(settings, "api"), FastapiProvider())
+def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
+    return make_async_container(
+        *_common(settings, "api"),
+        HttpMerchantProvider(api.merchant),
+        FastapiProvider(),
+        HttpUseCasesProvider(api.payment),
+    )

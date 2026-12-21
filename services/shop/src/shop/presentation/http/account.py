@@ -7,8 +7,8 @@ from fastapi import APIRouter, Depends
 
 from kit.http.auth import AUTH_ERRORS
 from kit.http.errors import error_responses
-from kit.http.paging import page_request
-from kit.pagination import InvalidCursorError, PageRequest
+from kit.http.paging import offset_page_request
+from kit.pagination import OffsetPageRequest
 from shop.application.use_cases.queries import GetAccount, ListLedgerEntries
 from shop.domain.errors import AccountNotFoundError
 from shop.presentation.http.schemas import AccountOut, LedgerEntryPageOut
@@ -21,9 +21,9 @@ async def get_account(get: FromDishka[GetAccount]) -> AccountOut:
     return AccountOut.of(await get())
 
 
-@router.get("/ledger", response_model=LedgerEntryPageOut, responses=error_responses(*AUTH_ERRORS, InvalidCursorError))
+@router.get("/ledger", response_model=LedgerEntryPageOut, responses=error_responses(*AUTH_ERRORS))
 async def list_ledger_entries(
-    page: Annotated[PageRequest, Depends(page_request)],
+    page: Annotated[OffsetPageRequest, Depends(offset_page_request)],
     list_entries: FromDishka[ListLedgerEntries],
 ) -> LedgerEntryPageOut:
     return LedgerEntryPageOut.of(await list_entries(page))

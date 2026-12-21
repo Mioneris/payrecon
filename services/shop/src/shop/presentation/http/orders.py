@@ -9,8 +9,8 @@ from fastapi import APIRouter, Depends, status
 from kit.errors import BusyError
 from kit.http.auth import AUTH_ERRORS
 from kit.http.errors import error_responses
-from kit.http.paging import page_request
-from kit.pagination import InvalidCursorError, PageRequest
+from kit.http.paging import offset_page_request
+from kit.pagination import OffsetPageRequest
 from shop.application.use_cases.commands import PayOrder, PlaceOrder
 from shop.application.use_cases.queries import GetOrder, ListOrders
 from shop.domain.errors import AccountNotFoundError, InsufficientFundsError, OrderNotFoundError, ProductNotFoundError
@@ -29,9 +29,9 @@ async def place_order(body: PlaceOrderIn, place: FromDishka[PlaceOrder]) -> Orde
     return OrderOut.of(await place(body.product_id))
 
 
-@router.get("", response_model=OrderPageOut, responses=error_responses(*AUTH_ERRORS, InvalidCursorError))
+@router.get("", response_model=OrderPageOut, responses=error_responses(*AUTH_ERRORS))
 async def list_orders(
-    page: Annotated[PageRequest, Depends(page_request)],
+    page: Annotated[OffsetPageRequest, Depends(offset_page_request)],
     list_orders: FromDishka[ListOrders],
 ) -> OrderPageOut:
     return OrderPageOut.of(await list_orders(page))

@@ -47,8 +47,7 @@
 ## shop: покупатели, demo-вход, каталог, заказы, баланс
 
 Все адреса — под `/api/shop/v1`. Ошибки — `{code, message, extra}`; деньги — строка с двумя знаками (`"80.00"`), время —
-ISO-8601 с зоной. Списки курсорные: `limit` 1..100 (по умолчанию 20), `cursor` из `next_cursor`, последняя страница —
-`next_cursor: null`; негодный курсор — 422 `invalid_cursor`.
+ISO-8601 с зоной. Списки — страницы limit/offset (см. § «Списки»).
 
 | Ручка | Доступ | Ответ |
 |---|---|---|
@@ -101,6 +100,75 @@ ISO-8601 с зоной. Списки курсорные: `limit` 1..100 (по у
   `top_up_id`: вставка `ON CONFLICT DO NOTHING`, повтор — без изменений.
 - **`fillfactor = 70` у `accounts`.** Строка счёта обновляется при каждой оплате; свободное место на странице
   оставляет обновление HOT.
+
+## Списки
+
+Один формат во всех сервисах (D-0018): запрос `?limit=&offset=`, `limit` 1..100 (по умолчанию 20), `offset`
+0..2147483647 (по умолчанию 0); вне диапазона или не целое — 422 `validation_failed`. Ответ
+`{items, total, limit, offset}`: `total` — число строк, видимых актору, `limit` и `offset` — эхо запроса;
+`offset ≥ total` — 200 с `items: []`. Порядок стабилен: ключ сортировки, при равенстве — `id`.
+
+Страница и `total` читаются двумя запросами без транзакции: при параллельной записи они могут разойтись на строку,
+а вставка в начало списка «новые первыми» сдвигает следующие страницы. Для экранов это допустимо; ленту сверки
+(`GET /api/paymock/v1/events`) это не касается — см. § paymock.
+
+**Breaking-изменение API `shop` (подфаза 3.1).** У `GET /demo/customers`, `GET /products`, `GET /orders`,
+`GET /account/ledger` параметр `cursor` убран (лишний параметр игнорируется), в ответе вместо `next_cursor` —
+`total`, `limit`, `offset`; 422 `invalid_cursor` больше нет. Внешних потребителей не было: SPA появится в 5.1.
+
+## paymock: платежи и лента событий
+
+Мок платёжного оператора в форме PaymentIntents/Events (D-0009), статусы — D-0010. Все адреса — под
+`/api/paymock/v1`, ошибки и деньги — как у `shop`.
+
+| Ручка | Доступ | Ответ |
+|---|---|---|
+| `POST /payments` `{amount, currency: "USD", merchant_reference}` + заголовок `Idempotency-Key` | ключ магазина | 201 платёж `{id, merchant_reference, amount, currency, status: "requires_payment", client_secret, card_last4: null, failure_code: null, expires_at, created_at, updated_at}`; повтор с тем же ключом и теми же параметрами — 201, тот же платёж в текущем состоянии и `Idempotent-Replayed: true`; тот же ключ с другими `amount`/`merchant_reference` — 409 `idempotency_key_reused`; `amount` `"0"` — 422 `amount_invalid` |
+| `GET /payments/{payment_id}` | ключ магазина | платёж; несуществующий — 404 `payment_not_found` |
+| `GET /events?limit=&offset=` | ключ магазина | лента событий по `seq`: `{items: [{id, type, seq, created_at, data: {object: платёж без client_secret}}], total, limit, offset}` |
+| `POST /payments/{payment_id}/confirm` `{client_secret, card: {number, exp_month, exp_year, cvc}}` | публичная, по `client_secret` | 200 `{id, status, amount, currency, card_last4, failure_code, expires_at}`; нет платежа или секрет не совпал — 404 `payment_not_found`; платёж уже финальный — 409 `payment_status_conflict` (`extra.status`); срок вышел — 409 `payment_expired` (`extra.expires_at`); номер не тестовый — 422 `card_not_supported` (`extra.last4`) |
+
+Ключ магазина — `Authorization: Bearer <PAYMOCK_MERCHANT_API_KEY>`: без заголовка — 401 `api_key_missing`, чужая
+схема или неверный ключ — 401 `api_key_invalid`, оба с `WWW-Authenticate: Bearer`.
+
+Порядок проверок confirm: схема тела (422 `validation_failed`) → платёж и секрет (404) → статус (409) → срок (409) →
+карта (422) → исход. Исход карты:
+
+| Номер | Статус | `failure_code` | Событие |
+|---|---|---|---|
+| `4242424242424242` | `succeeded` | — | `payment.succeeded` |
+| `4000000000000002` | `failed` | `card_declined` | `payment.failed` |
+| `4000000000009995` | `failed` | `insufficient_funds` | `payment.failed` |
+
+Отказ карты — исход, а не ошибка: 200 со статусом `failed`, событие пишется. Статусы: `requires_payment` →
+`succeeded | failed | expired`, из финальных переходов нет. Переход в `expired` делает таймер (3.2); до него
+просроченный платёж остаётся `requires_payment`, а confirm отвечает 409 `payment_expired`.
+
+**Лента без пропусков.** Событие пишется в транзакции подтверждения. Перед вставкой она берёт
+`pg_advisory_xact_lock(1885436269)` и до commit получает `seq` из `paymock.events_seq`, поэтому порядок `seq`
+совпадает с порядком commit. Видимая часть ленты всегда префикс, строки только добавляются: магазин хранит
+смещение и читает `offset − K` с перекрытием. Цена — финализации платежей идут строго по одной. Ожидание блокировки
+дольше `lock_timeout` (2 с) даёт 503 `busy`, ничего не записано.
+
+Данные — схема `paymock`: `payments` (`uq (merchant_id, idempotency_key)`, сумма больше нуля, валюта `USD`, CHECK
+согласованности `card_last4`/`failure_code` со статусом) и `events` (`seq bigint` unique, FK на платёж, только
+вставка).
+
+### Допущения
+
+- **Один магазин из окружения.** Таблицы магазинов нет: `PAYMOCK_MERCHANT_ID` и `PAYMOCK_MERCHANT_API_KEY` задаёт
+  окружение (в dev-compose — `sk_test_payrecon_dev`). Ключ сравнивается по SHA-256 за постоянное время. Лента
+  отдаёт все события: магазин один.
+- **Срок оплаты — 30 минут** (`PAYMOCK_PAYMENT_TTL_S`, по умолчанию 1800). Граница включительная: в `expires_at`
+  платёж уже не оплатить.
+- **Тестовые карты** — номера и коды docs.stripe.com/testing. Полный номер не хранится и не попадает в ответы, только
+  `card_last4`.
+- **`failed` — финальный.** У Stripe отказ возвращает intent в `requires_payment_method`; здесь новая попытка — новый
+  платёж (D-0010).
+- **`client_secret` хранится открыто:** повтор создания обязан вернуть его снова. Это доступ к одному платежу, а не
+  учётные данные.
+- **`Idempotency-Key` бессрочный**, повтор отвечает текущим состоянием платежа, а не сохранённым первым ответом.
+- **Браузер и confirm — один origin** через прокси SPA (5.1); CORS выключен.
 
 ## Health
 
