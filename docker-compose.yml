@@ -155,7 +155,7 @@ services:
   load:
     <<: *acceptance
     profiles: ["load"]
-    command: ["python", "-m", "load"]
+    entrypoint: ["python", "-m", "load"]
     environment:
       <<: *postgres-env
       SHOP_URL: http://shop-api:8000/api/shop
