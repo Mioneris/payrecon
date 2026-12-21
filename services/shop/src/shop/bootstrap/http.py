@@ -11,7 +11,7 @@ from kit.http.app import create_http_app
 from kit.http.health import ReadinessCheck
 from shop.bootstrap.container import API_PREFIX, SERVICE, http_container
 from shop.bootstrap.settings import ApiSettings, Settings
-from shop.presentation.http import demo, orders, products
+from shop.presentation.http import account, demo, orders, products
 
 
 def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
@@ -35,7 +35,7 @@ def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
         readiness=readiness,
         lifespan=lifespan,
     )
-    for router in (demo.router, products.router, orders.router):
+    for router in (demo.router, products.router, orders.router, account.router):
         app.include_router(router, prefix=f"{API_PREFIX}/v1")
     setup_dishka(container, app)
     return app

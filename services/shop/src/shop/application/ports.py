@@ -5,7 +5,9 @@ from typing import Protocol
 
 from kit.authz import Scope
 from kit.pagination import CursorPage, PageRequest
-from shop.application.views import CustomerView, IssuedToken, OrderView, ProductView
+from shop.application.views import AccountView, CustomerView, IssuedToken, LedgerEntryView, OrderView, ProductView
+from shop.domain.account import Account
+from shop.domain.ledger import LedgerEntry
 from shop.domain.order import Order
 from shop.domain.product import Product
 
@@ -17,9 +19,35 @@ class ProductRepository(Protocol):
 
 
 class OrderRepository(Protocol):
-    """Write side: whole aggregates, inside the unit of work. Orders are only added until paying arrives."""
+    """Write side: whole aggregates, inside the unit of work. ``save`` takes only an order this repository loaded."""
+
+    async def get(self, order_id: uuid.UUID, scope: Scope, *, for_update: bool = False) -> Order | None:
+        """The order, if the scope sees it; ``for_update`` locks its row until the unit of work ends."""
+        ...
 
     async def add(self, order: Order) -> None: ...
+
+    async def save(self, order: Order) -> None: ...
+
+
+class AccountRepository(Protocol):
+    """Write side of balances. Lock order everywhere: the account first, then the order it pays."""
+
+    async def get_for_customer(self, customer_id: uuid.UUID, *, for_update: bool = False) -> Account | None:
+        """The customer's account; ``for_update`` locks its row until the unit of work ends."""
+        ...
+
+    async def save(self, account: Account) -> None: ...
+
+
+class LedgerRepository(Protocol):
+    """The ledger only grows: an entry is added, never changed or removed."""
+
+    async def add(self, entry: LedgerEntry) -> None: ...
+
+    async def add_if_absent(self, entry: LedgerEntry) -> bool:
+        """Add a top-up credit unless one of the same top-up is stored; ``False`` — it is, nothing was written."""
+        ...
 
 
 class OrderQueries(Protocol):
@@ -43,6 +71,16 @@ class CustomerQueries(Protocol):
 
     async def list(self, page: PageRequest) -> CursorPage[CustomerView]:
         """Every customer by id, ascending."""
+        ...
+
+
+class AccountQueries(Protocol):
+    async def get_for_customer(self, customer_id: uuid.UUID) -> AccountView | None: ...
+
+
+class LedgerQueries(Protocol):
+    async def list(self, customer_id: uuid.UUID, page: PageRequest) -> CursorPage[LedgerEntryView]:
+        """The entries of the customer's account, newest first; none when there is no account."""
         ...
 
 

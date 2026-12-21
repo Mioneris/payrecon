@@ -1,6 +1,7 @@
 """Read side of the shop: views for the client, keyset pages by id.
 
-The catalog and the customers go by id ascending, a customer's orders newest first (UUIDv7 ids are time-ordered).
+The catalog and the customers go by id ascending, a customer's orders and ledger entries newest first (UUIDv7 ids are
+time-ordered).
 """
 
 import uuid
@@ -10,9 +11,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
 from kit.pagination import CursorPage, PageRequest, page_from_rows
-from shop.application.views import CustomerView, OrderView, ProductView
-from shop.infrastructure.persistence.mapper import order_to_domain, product_to_domain
-from shop.infrastructure.persistence.models import CustomerModel, OrderModel, ProductModel
+from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView
+from shop.infrastructure.persistence.mapper import ledger_entry_to_domain, order_to_domain, product_to_domain
+from shop.infrastructure.persistence.models import (
+    AccountModel,
+    CustomerModel,
+    LedgerEntryModel,
+    OrderModel,
+    ProductModel,
+)
 from shop.infrastructure.persistence.visibility import visible
 
 
@@ -71,3 +78,38 @@ class SqlCustomerQueries:
             statement = statement.where(CustomerModel.id > page.after)
         rows = [CustomerView(id=row.id, name=row.name) for row in await self._session.execute(statement)]
         return page_from_rows(rows, page, lambda view: view.id)
+
+
+class SqlAccountQueries:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get_for_customer(self, customer_id: uuid.UUID) -> AccountView | None:
+        balance = await self._session.scalar(
+            select(AccountModel.balance).where(AccountModel.customer_id == customer_id)
+        )
+        return AccountView(balance=balance) if balance is not None else None
+
+
+class SqlLedgerQueries:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def list(self, customer_id: uuid.UUID, page: PageRequest) -> CursorPage[LedgerEntryView]:
+        # The account by uq_accounts_customer_id, its entries by ix_ledger_entries_account_id_id: WHERE account_id = ?
+        # ORDER BY id DESC. Entry ids are taken under the account lock, so id order is the order of balance_after.
+        statement = (
+            select(LedgerEntryModel)
+            .join(AccountModel, AccountModel.id == LedgerEntryModel.account_id)
+            .where(AccountModel.customer_id == customer_id)
+            .order_by(LedgerEntryModel.id.desc())
+            .limit(page.limit + 1)
+        )
+        if page.after is not None:
+            statement = statement.where(LedgerEntryModel.id < page.after)
+        rows = list(await self._session.scalars(statement))
+        model_page = page_from_rows(rows, page, lambda model: model.id)
+        return CursorPage(
+            items=[LedgerEntryView.of(ledger_entry_to_domain(model)) for model in model_page.items],
+            next_cursor=model_page.next_cursor,
+        )
