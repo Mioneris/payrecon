@@ -52,6 +52,10 @@ class PostgresSettings(BaseSettings):
     password: SecretStr
     pool_size: int = Field(default=10, ge=1)
     max_overflow: int = Field(default=10, ge=0)
+    # How long a unit of work waits for a free connection of the pool; past it an HTTP request gets 503 overloaded
+    # (kit.http.errors). Below HTTP_READ_TIMEOUT_S, so a read gets that answer, not 504; above lock_timeout_ms, so a
+    # connection held by a statement waiting for a lock is not enough to refuse.
+    pool_timeout_s: float = Field(default=5.0, gt=0)
     statement_timeout_ms: int = Field(default=15_000, ge=1)
     # How long a statement waits for rows another transaction holds; past it the unit of work gives up as busy
     # (503 + Retry-After) instead of queueing behind a hot row. A service sets it lower where an answer has a

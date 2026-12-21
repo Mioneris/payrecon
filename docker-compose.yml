@@ -18,6 +18,7 @@ x-postgres-env: &postgres-env
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payrecon}
   POSTGRES_POOL_SIZE: ${POSTGRES_POOL_SIZE:-10}
   POSTGRES_MAX_OVERFLOW: ${POSTGRES_MAX_OVERFLOW:-10}
+  POSTGRES_POOL_TIMEOUT_S: ${POSTGRES_POOL_TIMEOUT_S:-5}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 x-shop-image: &shop-image
@@ -121,6 +122,7 @@ services:
       # Signs the demo sign-in's tokens, the same in every worker (D-0043): Ed25519 seed in hex. Dev value, not a secret.
       DEMO_AUTH_SIGNING_SEED: ${DEMO_AUTH_SIGNING_SEED:-d45000b593406178acbfd11249b8c6da31eab5af6cb618287cdb77ceed85dc2b}
       HTTP_WORKERS: ${SHOP_API_WORKERS:-4}
+      HTTP_MAX_IN_FLIGHT: ${SHOP_API_MAX_IN_FLIGHT:-100}
     ports:
       - "${PUBLISH_SHOP_PORT:-8000}:8000"
     healthcheck:
@@ -177,6 +179,7 @@ services:
       PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
       PAYMOCK_PAYMENT_TTL_S: ${PAYMOCK_PAYMENT_TTL_S:-1800}
       HTTP_WORKERS: ${PAYMOCK_API_WORKERS:-2}
+      HTTP_MAX_IN_FLIGHT: ${PAYMOCK_API_MAX_IN_FLIGHT:-100}
     ports:
       - "${PUBLISH_PAYMOCK_PORT:-8001}:8000"
     healthcheck:
