@@ -117,9 +117,10 @@ class OffsetPage[T]:
     limit: int
     offset: int
 
-    @classmethod
-    def of(cls, items: list[T], total: int, request: OffsetPageRequest) -> OffsetPage[T]:
-        return cls(items=items, total=total, limit=request.limit, offset=request.offset)
+
+def offset_page[T](items: list[T], total: int, request: OffsetPageRequest) -> OffsetPage[T]:
+    """The page of a window a query read for ``request`` and the total its ``count`` gave."""
+    return OffsetPage(items=items, total=total, limit=request.limit, offset=request.offset)
 
 
 def _to_base64(raw: bytes) -> str:

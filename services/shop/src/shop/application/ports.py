@@ -4,7 +4,7 @@ import uuid
 from typing import Protocol
 
 from kit.authz import Scope
-from kit.pagination import CursorPage, PageRequest
+from kit.pagination import OffsetPageRequest
 from shop.application.views import AccountView, CustomerView, IssuedToken, LedgerEntryView, OrderView, ProductView
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
@@ -55,23 +55,31 @@ class OrderQueries(Protocol):
 
     async def get(self, order_id: uuid.UUID, scope: Scope) -> OrderView | None: ...
 
-    async def list(self, scope: Scope, page: PageRequest) -> CursorPage[OrderView]:
+    async def list(self, scope: Scope, page: OffsetPageRequest) -> list[OrderView]:
         """Newest first."""
+        ...
+
+    async def count(self, scope: Scope) -> int:
+        """How many orders the scope sees: the size of the whole list."""
         ...
 
 
 class ProductQueries(Protocol):
-    async def list(self, page: PageRequest) -> CursorPage[ProductView]:
+    async def list(self, page: OffsetPageRequest) -> list[ProductView]:
         """The catalog by id, ascending."""
         ...
+
+    async def count(self) -> int: ...
 
 
 class CustomerQueries(Protocol):
     async def get(self, customer_id: uuid.UUID) -> CustomerView | None: ...
 
-    async def list(self, page: PageRequest) -> CursorPage[CustomerView]:
+    async def list(self, page: OffsetPageRequest) -> list[CustomerView]:
         """Every customer by id, ascending."""
         ...
+
+    async def count(self) -> int: ...
 
 
 class AccountQueries(Protocol):
@@ -79,9 +87,11 @@ class AccountQueries(Protocol):
 
 
 class LedgerQueries(Protocol):
-    async def list(self, customer_id: uuid.UUID, page: PageRequest) -> CursorPage[LedgerEntryView]:
+    async def list(self, customer_id: uuid.UUID, page: OffsetPageRequest) -> list[LedgerEntryView]:
         """The entries of the customer's account, newest first; none when there is no account."""
         ...
+
+    async def count(self, customer_id: uuid.UUID) -> int: ...
 
 
 class AccessTokens(Protocol):

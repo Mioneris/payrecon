@@ -1,16 +1,17 @@
-"""Read side of the shop: views for the client, keyset pages by id.
+"""Read side of the shop: views for the client, offset pages by id (D-0018).
 
 The catalog and the customers go by id ascending, a customer's orders and ledger entries newest first (UUIDv7 ids are
-time-ordered).
+time-ordered). The id is unique, so the order is stable without a second key. ``count`` has the ``WHERE`` and ``JOIN``
+of ``list`` and no ``ORDER BY``, ``LIMIT`` or ``OFFSET``.
 """
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
-from kit.pagination import CursorPage, PageRequest, page_from_rows
+from kit.pagination import OffsetPageRequest
 from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView
 from shop.infrastructure.persistence.mapper import ledger_entry_to_domain, order_to_domain, product_to_domain
 from shop.infrastructure.persistence.models import (
@@ -31,33 +32,31 @@ class SqlOrderQueries:
         model = await self._session.scalar(select(OrderModel).where(OrderModel.id == order_id, visible(scope)))
         return OrderView.of(order_to_domain(model)) if model is not None else None
 
-    async def list(self, scope: Scope, page: PageRequest) -> CursorPage[OrderView]:
+    async def list(self, scope: Scope, page: OffsetPageRequest) -> list[OrderView]:
         # Served by ix_orders_customer_id_id: WHERE customer_id = ? ORDER BY id DESC.
-        statement = select(OrderModel).where(visible(scope)).order_by(OrderModel.id.desc()).limit(page.limit + 1)
-        if page.after is not None:
-            statement = statement.where(OrderModel.id < page.after)
-        rows = list(await self._session.scalars(statement))
-        model_page = page_from_rows(rows, page, lambda model: model.id)
-        return CursorPage(
-            items=[OrderView.of(order_to_domain(model)) for model in model_page.items],
-            next_cursor=model_page.next_cursor,
+        statement = (
+            select(OrderModel)
+            .where(visible(scope))
+            .order_by(OrderModel.id.desc())
+            .offset(page.offset)
+            .limit(page.limit)
         )
+        return [OrderView.of(order_to_domain(model)) for model in await self._session.scalars(statement)]
+
+    async def count(self, scope: Scope) -> int:
+        return await self._session.scalar(select(func.count()).select_from(OrderModel).where(visible(scope))) or 0
 
 
 class SqlProductQueries:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def list(self, page: PageRequest) -> CursorPage[ProductView]:
-        statement = select(ProductModel).order_by(ProductModel.id).limit(page.limit + 1)
-        if page.after is not None:
-            statement = statement.where(ProductModel.id > page.after)
-        rows = list(await self._session.scalars(statement))
-        model_page = page_from_rows(rows, page, lambda model: model.id)
-        return CursorPage(
-            items=[ProductView.of(product_to_domain(model)) for model in model_page.items],
-            next_cursor=model_page.next_cursor,
-        )
+    async def list(self, page: OffsetPageRequest) -> list[ProductView]:
+        statement = select(ProductModel).order_by(ProductModel.id).offset(page.offset).limit(page.limit)
+        return [ProductView.of(product_to_domain(model)) for model in await self._session.scalars(statement)]
+
+    async def count(self) -> int:
+        return await self._session.scalar(select(func.count()).select_from(ProductModel)) or 0
 
 
 class SqlCustomerQueries:
@@ -72,12 +71,17 @@ class SqlCustomerQueries:
         ).one_or_none()
         return CustomerView(id=row.id, name=row.name) if row is not None else None
 
-    async def list(self, page: PageRequest) -> CursorPage[CustomerView]:
-        statement = select(CustomerModel.id, CustomerModel.name).order_by(CustomerModel.id).limit(page.limit + 1)
-        if page.after is not None:
-            statement = statement.where(CustomerModel.id > page.after)
-        rows = [CustomerView(id=row.id, name=row.name) for row in await self._session.execute(statement)]
-        return page_from_rows(rows, page, lambda view: view.id)
+    async def list(self, page: OffsetPageRequest) -> list[CustomerView]:
+        statement = (
+            select(CustomerModel.id, CustomerModel.name)
+            .order_by(CustomerModel.id)
+            .offset(page.offset)
+            .limit(page.limit)
+        )
+        return [CustomerView(id=row.id, name=row.name) for row in await self._session.execute(statement)]
+
+    async def count(self) -> int:
+        return await self._session.scalar(select(func.count()).select_from(CustomerModel)) or 0
 
 
 class SqlAccountQueries:
@@ -95,7 +99,7 @@ class SqlLedgerQueries:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def list(self, customer_id: uuid.UUID, page: PageRequest) -> CursorPage[LedgerEntryView]:
+    async def list(self, customer_id: uuid.UUID, page: OffsetPageRequest) -> list[LedgerEntryView]:
         # The account by uq_accounts_customer_id, its entries by ix_ledger_entries_account_id_id: WHERE account_id = ?
         # ORDER BY id DESC. Entry ids are taken under the account lock, so id order is the order of balance_after.
         statement = (
@@ -103,13 +107,16 @@ class SqlLedgerQueries:
             .join(AccountModel, AccountModel.id == LedgerEntryModel.account_id)
             .where(AccountModel.customer_id == customer_id)
             .order_by(LedgerEntryModel.id.desc())
-            .limit(page.limit + 1)
+            .offset(page.offset)
+            .limit(page.limit)
         )
-        if page.after is not None:
-            statement = statement.where(LedgerEntryModel.id < page.after)
-        rows = list(await self._session.scalars(statement))
-        model_page = page_from_rows(rows, page, lambda model: model.id)
-        return CursorPage(
-            items=[LedgerEntryView.of(ledger_entry_to_domain(model)) for model in model_page.items],
-            next_cursor=model_page.next_cursor,
+        return [LedgerEntryView.of(ledger_entry_to_domain(model)) for model in await self._session.scalars(statement)]
+
+    async def count(self, customer_id: uuid.UUID) -> int:
+        statement = (
+            select(func.count())
+            .select_from(LedgerEntryModel)
+            .join(AccountModel, AccountModel.id == LedgerEntryModel.account_id)
+            .where(AccountModel.customer_id == customer_id)
         )
+        return await self._session.scalar(statement) or 0

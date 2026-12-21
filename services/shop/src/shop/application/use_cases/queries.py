@@ -1,9 +1,13 @@
-"""Reads. Visibility is a ``Scope`` handed to the query port, so the filter is part of the SQL, not a check after it."""
+"""Reads. Visibility is a ``Scope`` handed to the query port, so the filter is part of the SQL, not a check after it.
+
+A list page is two statements without a unit of work: the window and the total. Under concurrent writes they may
+disagree by a row — fine for a screen (D-0018).
+"""
 
 import uuid
 
 from kit.authz import CurrentPrincipal, Scope
-from kit.pagination import CursorPage, PageRequest
+from kit.pagination import OffsetPage, OffsetPageRequest, offset_page
 from shop.application.ports import AccountQueries, CustomerQueries, LedgerQueries, OrderQueries, ProductQueries
 from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView
 from shop.domain.errors import AccountNotFoundError, OrderNotFoundError
@@ -15,8 +19,8 @@ class ListDemoCustomers:
     def __init__(self, customers: CustomerQueries) -> None:
         self._customers = customers
 
-    async def __call__(self, page: PageRequest) -> CursorPage[CustomerView]:
-        return await self._customers.list(page)
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[CustomerView]:
+        return offset_page(await self._customers.list(page), await self._customers.count(), page)
 
 
 class ListProducts:
@@ -25,8 +29,8 @@ class ListProducts:
     def __init__(self, products: ProductQueries) -> None:
         self._products = products
 
-    async def __call__(self, page: PageRequest) -> CursorPage[ProductView]:
-        return await self._products.list(page)
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[ProductView]:
+        return offset_page(await self._products.list(page), await self._products.count(), page)
 
 
 class GetOrder:
@@ -49,9 +53,10 @@ class ListOrders:
         self._queries = queries
         self._principal = principal
 
-    async def __call__(self, page: PageRequest) -> CursorPage[OrderView]:
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[OrderView]:
         actor = await self._principal.get()
-        return await self._queries.list(Scope.owned_by(actor.user_id), page)
+        scope = Scope.owned_by(actor.user_id)
+        return offset_page(await self._queries.list(scope, page), await self._queries.count(scope), page)
 
 
 class GetAccount:
@@ -76,6 +81,8 @@ class ListLedgerEntries:
         self._queries = queries
         self._principal = principal
 
-    async def __call__(self, page: PageRequest) -> CursorPage[LedgerEntryView]:
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[LedgerEntryView]:
         actor = await self._principal.get()
-        return await self._queries.list(actor.user_id, page)
+        return offset_page(
+            await self._queries.list(actor.user_id, page), await self._queries.count(actor.user_id), page
+        )

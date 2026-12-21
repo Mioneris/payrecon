@@ -11,7 +11,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict
 
-from kit.pagination import CursorPage
+from kit.pagination import OffsetPage
 from shop.application.views import AccountView, CustomerView, LedgerEntryView, LoginView, OrderView, ProductView
 from shop.domain.ledger import LedgerEntryKind
 from shop.domain.order import OrderStatus
@@ -34,11 +34,15 @@ class CustomerOut(BaseModel):
 
 class CustomerPageOut(BaseModel):
     items: list[CustomerOut]
-    next_cursor: str | None
+    total: int
+    limit: int
+    offset: int
 
     @classmethod
-    def of(cls, page: CursorPage[CustomerView]) -> Self:
-        return cls(items=[CustomerOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+    def of(cls, page: OffsetPage[CustomerView]) -> Self:
+        return cls(
+            items=[CustomerOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
 
 
 class AccessTokenOut(BaseModel):
@@ -69,11 +73,15 @@ class ProductOut(BaseModel):
 
 class ProductPageOut(BaseModel):
     items: list[ProductOut]
-    next_cursor: str | None
+    total: int
+    limit: int
+    offset: int
 
     @classmethod
-    def of(cls, page: CursorPage[ProductView]) -> Self:
-        return cls(items=[ProductOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+    def of(cls, page: OffsetPage[ProductView]) -> Self:
+        return cls(
+            items=[ProductOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
 
 
 class PlaceOrderIn(BaseModel):
@@ -104,11 +112,15 @@ class OrderOut(BaseModel):
 
 class OrderPageOut(BaseModel):
     items: list[OrderOut]
-    next_cursor: str | None
+    total: int
+    limit: int
+    offset: int
 
     @classmethod
-    def of(cls, page: CursorPage[OrderView]) -> Self:
-        return cls(items=[OrderOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+    def of(cls, page: OffsetPage[OrderView]) -> Self:
+        return cls(
+            items=[OrderOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
 
 
 class AccountOut(BaseModel):
@@ -146,8 +158,15 @@ class LedgerEntryOut(BaseModel):
 
 class LedgerEntryPageOut(BaseModel):
     items: list[LedgerEntryOut]
-    next_cursor: str | None
+    total: int
+    limit: int
+    offset: int
 
     @classmethod
-    def of(cls, page: CursorPage[LedgerEntryView]) -> Self:
-        return cls(items=[LedgerEntryOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+    def of(cls, page: OffsetPage[LedgerEntryView]) -> Self:
+        return cls(
+            items=[LedgerEntryOut.of(view) for view in page.items],
+            total=page.total,
+            limit=page.limit,
+            offset=page.offset,
+        )
