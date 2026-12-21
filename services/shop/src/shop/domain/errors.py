@@ -1,6 +1,13 @@
 """Errors of the shop domain: each refines a kit category, so the HTTP layer maps it without knowing the domain."""
 
-from kit.errors import ConflictError, NotFoundError, RuleViolationError, ValidationFailedError
+from kit.errors import (
+    AppError,
+    ConflictError,
+    NotFoundError,
+    RuleViolationError,
+    UnavailableError,
+    ValidationFailedError,
+)
 
 
 class AmountInvalidError(ValidationFailedError):
@@ -56,3 +63,46 @@ class LedgerEntryInvalidError(ValidationFailedError):
 
     code = "ledger_entry_invalid"
     default_message = "Проводка должна менять баланс и ссылаться ровно на заказ или пополнение по своему виду"
+
+
+class TopUpNotFoundError(NotFoundError):
+    """No such top-up, or it belongs to someone else: from outside the two look the same."""
+
+    code = "top_up_not_found"
+    default_message = "Пополнение не найдено"
+
+
+class TopUpAmountOutOfRangeError(RuleViolationError):
+    """The sum is outside the limits of one top-up; ``extra`` names the sum and both limits (D-0032)."""
+
+    code = "top_up_amount_out_of_range"
+    default_message = "Сумма пополнения вне допустимых пределов"
+
+
+class IdempotencyKeyReusedError(ConflictError):
+    """The key already made a top-up of another sum; ``extra["idempotency_key"]`` names it."""
+
+    code = "idempotency_key_reused"
+    default_message = "Ключ идемпотентности уже использован с другими параметрами"
+
+
+class OperatorUnavailableError(UnavailableError):
+    """The payment operator did not answer, or answered that it cannot now: the same request may succeed later.
+
+    The top-up stays as it was; a repeat with the same ``Idempotency-Key`` is safe, because the operator's key is the
+    top-up's id.
+    """
+
+    code = "operator_unavailable"
+    default_message = "Платёжный оператор временно недоступен, повторите запрос"
+
+
+class WebhookSignatureInvalidError(AppError):
+    """The webhook carries no signature that proves it came from the operator: missing, malformed, stale or wrong.
+
+    The base category on purpose (400, not 401): there is no authentication scheme to name in ``WWW-Authenticate``
+    (RFC 9110 § 15.5.2). Which of the four it was goes to the log only, never to the caller.
+    """
+
+    code = "webhook_signature_invalid"
+    default_message = "Подпись вебхука недействительна"
