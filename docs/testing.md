@@ -6,8 +6,8 @@
 на хосте не нужны, тесты идут в своём контейнере.
 
 ```bash
-docker compose up -d --build --wait                       # postgres, nats, миграции, оба API; ждёт healthcheck
-docker compose --profile acceptance run --rm acceptance   # прогон: pytest -q, код возврата — итог
+docker compose up -d --build --wait                               # postgres, nats, миграции, оба API; ждёт healthcheck
+docker compose --profile acceptance run --rm --build acceptance   # прогон: pytest -v, код возврата — итог
 docker compose down
 ```
 
@@ -17,7 +17,7 @@ docker compose down
 - Адреса сервисов задаются переменными `SHOP_URL` и `PAYMOCK_URL` в `docker-compose.yml`. Если адреса нет или сервис
   недоступен, тест падает, а не пропускается.
 
-Сейчас это smoke-проверка: `GET /api/<svc>/health` и `/ready` у `shop` и `paymock`. Сценарии появятся вместе с поведением.
+Сценарии, данные прогона, параллельный стенд и пробная нагрузка — [`docs/acceptance.md`](acceptance.md).
 
 ## Гейты кода
 
