@@ -65,7 +65,7 @@ load_run() {
     wait "$cpu_pid" "$db_pid" 2>/dev/null || true
 
     echo "== CPU of containers during the run, % of one core (docker stats every ~2 s): max / mean"
-    awk -F ';' '{ sub(/%/, "", $2); n[$1]++; s[$1] += $2; if ($2 > m[$1]) m[$1] = $2 }
+    awk -F ';' '{ sub(/%/, "", $2); v = $2 + 0; n[$1]++; s[$1] += v; if (v > m[$1]) m[$1] = v }
         END { for (c in n) printf "%-45s %7.1f %7.1f\n", c, m[c], s[c] / n[c] }' "$samples/cpu" | sort -k2 -rn | head -25
     echo "== database sessions of the stand (pg_stat_activity every ~2 s): peak by application and state"
     awk -F ';' '{ k = $2 " " $3; t[$1 SUBSEP k] += $5 }

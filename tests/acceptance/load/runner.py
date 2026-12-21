@@ -12,9 +12,11 @@ operation is abandoned. Anything else not expected is ``unexpected``. Both fail 
 
 import asyncio
 import datetime as dt
+import multiprocessing
 import time
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,9 @@ RECONCILIATION_DRAIN_S = 120.0
 DRAIN_POLL_S = 1.0
 DRAIN_CONCURRENCY = 20
 FINAL_TOP_UP = frozenset({"succeeded", "failed", "expired"})
+# A generator process drives this many users at most; it starts this long before the burst.
+USERS_PER_PROCESS = 40
+GENERATOR_START_S = 3.0
 # After the burst: the service answers at once again.
 RECOVERY_PROBES = 10
 RECOVERY_BUDGET_MS = 500.0
@@ -264,16 +269,85 @@ async def product_id(shop: httpx.AsyncClient) -> str:
     return product["id"]
 
 
-async def burst(clients: Clients, level: Level, product: str, duration_s: float) -> None:
-    """``users`` users at once for ``duration_s``: the last ``hot_users`` share the hot customer (the last one)."""
+@dataclass(frozen=True, slots=True)
+class Target:
+    shop_url: str
+    paymock_url: str
+    product_id: str
+
+
+@dataclass(frozen=True, slots=True)
+class Share:
+    """One generator process's part of a burst: its users (owners may repeat — the hot customer) and the schedule.
+
+    ``start_at`` and ``deadline`` are ``time.perf_counter`` values: CLOCK_MONOTONIC on Linux, one clock for every
+    process of the container.
+    """
+
+    target: Target
+    owners: list[Customer]
+    start_at: float
+    deadline: float
+
+
+@dataclass(frozen=True, slots=True)
+class ShareResult:
+    samples: list[Sample]
+    operations: list[Operation]
+    confirmed: dict[str, list[str]]
+    cpu_share: float  # CPU seconds of the process per second of its burst: near 1.0 — the generator is the limit
+    ended_at: float
+
+
+async def _run_share(share: Share) -> ShareResult:
+    limits = httpx.Limits(max_connections=len(share.owners), max_keepalive_connections=len(share.owners))
+    unique = list({id(owner): owner for owner in share.owners}.values())
+    level = Level(users=len(share.owners), hot_users=0, customers=unique)
+    async with (
+        httpx.AsyncClient(base_url=share.target.shop_url, timeout=REQUEST_TIMEOUT_S, limits=limits) as shop,
+        httpx.AsyncClient(base_url=share.target.paymock_url, timeout=REQUEST_TIMEOUT_S, limits=limits) as paymock,
+    ):
+        clients = Clients(shop, paymock, {})
+        await asyncio.sleep(max(0.0, share.start_at - time.perf_counter()))
+        cpu_started, wall_started = time.process_time(), time.perf_counter()
+        async with asyncio.TaskGroup() as group:
+            for owner in share.owners:
+                group.create_task(User(clients, owner, share.target.product_id, level).loop(share.deadline))
+        ended = time.perf_counter()
+        cpu_share = (time.process_time() - cpu_started) / max(ended - wall_started, 1e-9)
+    confirmed = {customer.id: customer.confirmed for customer in unique}
+    return ShareResult(level.samples, level.operations, confirmed, cpu_share, ended)
+
+
+def run_share(share: Share) -> ShareResult:
+    """The entry of a generator process."""
+    return asyncio.run(_run_share(share))
+
+
+async def burst(level: Level, target: Target, duration_s: float, processes: int) -> list[float]:
+    """``users`` users at once until the deadline, split over ``processes`` generator processes so the generator is
+    not the limit; the last ``hot_users`` share the hot customer (the last one). Returns each process's CPU share.
+    """
     ordinary, hot = level.customers[:-1], level.customers[-1]
     owners = [*ordinary, *([hot] * level.hot_users)]
-    started = time.perf_counter()
-    deadline = started + duration_s
-    async with asyncio.TaskGroup() as group:
-        for owner in owners:
-            group.create_task(User(clients, owner, product, level).loop(deadline))
-    level.window_s = time.perf_counter() - started
+    chunks = [owners[i::processes] for i in range(processes)]
+    start_at = time.perf_counter() + GENERATOR_START_S  # the processes import and connect before the burst
+    loop = asyncio.get_running_loop()
+    with ProcessPoolExecutor(max_workers=processes, mp_context=multiprocessing.get_context("spawn")) as pool:
+        results = await asyncio.gather(
+            *(
+                loop.run_in_executor(pool, run_share, Share(target, chunk, start_at, start_at + duration_s))
+                for chunk in chunks
+            )
+        )
+    by_id = {customer.id: customer for customer in level.customers}
+    for result in results:
+        level.samples.extend(result.samples)
+        level.operations.extend(result.operations)
+        for customer_id, top_up_ids in result.confirmed.items():
+            by_id[customer_id].confirmed.extend(top_up_ids)
+    level.window_s = max(result.ended_at for result in results) - start_at
+    return [result.cpu_share for result in results]
 
 
 async def recovery(clients: Clients, customer: Customer) -> Recovery:
