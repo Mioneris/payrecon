@@ -12,7 +12,8 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict
 
 from kit.pagination import CursorPage
-from shop.application.views import CustomerView, LoginView, OrderView, ProductView
+from shop.application.views import AccountView, CustomerView, LedgerEntryView, LoginView, OrderView, ProductView
+from shop.domain.ledger import LedgerEntryKind
 from shop.domain.order import OrderStatus
 
 
@@ -108,3 +109,45 @@ class OrderPageOut(BaseModel):
     @classmethod
     def of(cls, page: CursorPage[OrderView]) -> Self:
         return cls(items=[OrderOut.of(view) for view in page.items], next_cursor=page.next_cursor)
+
+
+class AccountOut(BaseModel):
+    currency: str
+    balance: Decimal
+
+    @classmethod
+    def of(cls, view: AccountView) -> Self:
+        return cls(currency=view.currency, balance=view.balance)
+
+
+class LedgerEntryOut(BaseModel):
+    """``amount`` is signed: a debit is ``"-80.00"``, a credit ``"100.00"``; exactly one reference, by ``kind``."""
+
+    id: uuid.UUID
+    kind: LedgerEntryKind
+    amount: Decimal
+    balance_after: Decimal
+    order_id: uuid.UUID | None
+    top_up_id: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def of(cls, view: LedgerEntryView) -> Self:
+        return cls(
+            id=view.id,
+            kind=view.kind,
+            amount=view.amount,
+            balance_after=view.balance_after,
+            order_id=view.order_id,
+            top_up_id=view.top_up_id,
+            created_at=view.created_at,
+        )
+
+
+class LedgerEntryPageOut(BaseModel):
+    items: list[LedgerEntryOut]
+    next_cursor: str | None
+
+    @classmethod
+    def of(cls, page: CursorPage[LedgerEntryView]) -> Self:
+        return cls(items=[LedgerEntryOut.of(view) for view in page.items], next_cursor=page.next_cursor)

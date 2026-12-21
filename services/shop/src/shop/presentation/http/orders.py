@@ -6,13 +6,14 @@ from typing import Annotated
 from dishka.integrations.fastapi import DishkaRoute, FromDishka
 from fastapi import APIRouter, Depends, status
 
+from kit.errors import BusyError
 from kit.http.auth import AUTH_ERRORS
 from kit.http.errors import error_responses
 from kit.http.paging import page_request
 from kit.pagination import InvalidCursorError, PageRequest
-from shop.application.use_cases.commands import PlaceOrder
+from shop.application.use_cases.commands import PayOrder, PlaceOrder
 from shop.application.use_cases.queries import GetOrder, ListOrders
-from shop.domain.errors import OrderNotFoundError, ProductNotFoundError
+from shop.domain.errors import AccountNotFoundError, InsufficientFundsError, OrderNotFoundError, ProductNotFoundError
 from shop.presentation.http.schemas import OrderOut, OrderPageOut, PlaceOrderIn
 
 router = APIRouter(prefix="/orders", tags=["orders"], route_class=DishkaRoute)
@@ -39,3 +40,15 @@ async def list_orders(
 @router.get("/{order_id}", response_model=OrderOut, responses=error_responses(*AUTH_ERRORS, OrderNotFoundError))
 async def get_order(order_id: uuid.UUID, get: FromDishka[GetOrder]) -> OrderOut:
     return OrderOut.of(await get(order_id))
+
+
+@router.post(
+    "/{order_id}/pay",
+    response_model=OrderOut,
+    responses=error_responses(
+        *AUTH_ERRORS, AccountNotFoundError, OrderNotFoundError, InsufficientFundsError, BusyError
+    ),
+)
+async def pay_order(order_id: uuid.UUID, pay: FromDishka[PayOrder]) -> OrderOut:
+    """Pay the order from the balance. Paying a paid order again answers it as it is."""
+    return OrderOut.of(await pay(order_id))

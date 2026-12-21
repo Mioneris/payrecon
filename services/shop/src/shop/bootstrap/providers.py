@@ -17,17 +17,39 @@ from kit.auth.tokens import TokenIssuer, TokenVerifier
 from kit.ids import Clock
 from shop.application.ports import (
     AccessTokens,
+    AccountQueries,
+    AccountRepository,
     CustomerQueries,
+    LedgerQueries,
+    LedgerRepository,
     OrderQueries,
     OrderRepository,
     ProductQueries,
     ProductRepository,
 )
-from shop.application.use_cases.commands import DemoLogin, PlaceOrder
-from shop.application.use_cases.queries import GetOrder, ListDemoCustomers, ListOrders, ListProducts
+from shop.application.use_cases.commands import DemoLogin, PayOrder, PlaceOrder
+from shop.application.use_cases.queries import (
+    GetAccount,
+    GetOrder,
+    ListDemoCustomers,
+    ListLedgerEntries,
+    ListOrders,
+    ListProducts,
+)
 from shop.bootstrap.settings import DemoAuthSettings
-from shop.infrastructure.queries import SqlCustomerQueries, SqlOrderQueries, SqlProductQueries
-from shop.infrastructure.repositories import SqlOrderRepository, SqlProductRepository
+from shop.infrastructure.queries import (
+    SqlAccountQueries,
+    SqlCustomerQueries,
+    SqlLedgerQueries,
+    SqlOrderQueries,
+    SqlProductQueries,
+)
+from shop.infrastructure.repositories import (
+    SqlAccountRepository,
+    SqlLedgerRepository,
+    SqlOrderRepository,
+    SqlProductRepository,
+)
 from shop.infrastructure.tokens import KitAccessTokens
 
 
@@ -81,13 +103,20 @@ class PersistenceProvider(Provider):
 
     products = provide(SqlProductRepository, provides=ProductRepository)
     orders = provide(SqlOrderRepository, provides=OrderRepository)
+    accounts = provide(SqlAccountRepository, provides=AccountRepository)
+    ledger = provide(SqlLedgerRepository, provides=LedgerRepository)
     order_queries = provide(SqlOrderQueries, provides=OrderQueries)
     product_queries = provide(SqlProductQueries, provides=ProductQueries)
     customer_queries = provide(SqlCustomerQueries, provides=CustomerQueries)
+    account_queries = provide(SqlAccountQueries, provides=AccountQueries)
+    ledger_queries = provide(SqlLedgerQueries, provides=LedgerQueries)
 
 
 class HttpUseCasesProvider(Provider):
-    """Use cases of HTTP entries: those of a customer read the actor from ``CurrentPrincipal``."""
+    """Use cases of HTTP entries: those of a customer read the actor from ``CurrentPrincipal``.
+
+    ``CreditTopUp`` is not here: it has no HTTP entry, receiving top-ups registers it where it is called from.
+    """
 
     scope = Scope.REQUEST
 
@@ -97,3 +126,6 @@ class HttpUseCasesProvider(Provider):
     place_order = provide(PlaceOrder)
     get_order = provide(GetOrder)
     list_orders = provide(ListOrders)
+    pay_order = provide(PayOrder)
+    get_account = provide(GetAccount)
+    list_ledger_entries = provide(ListLedgerEntries)
