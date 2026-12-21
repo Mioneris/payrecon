@@ -5,28 +5,44 @@ worker its ``WorkerSettings``, the scheduler its ``SchedulerSettings`` — so no
 uses.
 """
 
+import re
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Final
 
-from pydantic import AnyHttpUrl, Field, SecretStr
+from pydantic import AnyHttpUrl, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from kit.settings import HttpSettings, LoggingSettings, NatsSettings, PostgresSettings, from_env
 from shop.application.use_cases.reconciliation import ReconciliationPolicy
 
+_ED25519_SEED: Final = re.compile(r"[0-9a-fA-F]{64}")
+
 
 class DemoAuthSettings(BaseSettings):
-    """Tokens of the demo sign-in. The signing key is not a setting: the API generates it in memory (D-0013).
+    """Tokens of the demo sign-in and the key they are signed with (D-0043).
 
-    Every field has a default, so a clean clone starts without an environment.
+    The key is the 32-byte Ed25519 seed in hex, one for every worker and replica of the API, so a token signed by one
+    is accepted by all and survives a restart. No default: the dev compose sets a dev value, elsewhere the process
+    refuses to start without one. The rest has defaults.
     """
 
-    model_config = SettingsConfigDict(env_prefix="DEMO_AUTH_", extra="ignore")
+    # A refused value is not echoed: the error would print the secret to the log.
+    model_config = SettingsConfigDict(env_prefix="DEMO_AUTH_", extra="ignore", hide_input_in_errors=True)
 
+    signing_seed: SecretStr
     issuer: str = "payrecon-shop"
     audience: str = "payrecon-shop"
     token_ttl_s: int = Field(default=86_400, ge=1)
     leeway_s: int = Field(default=10, ge=0)
+
+    @field_validator("signing_seed")
+    @classmethod
+    def _seed_is_32_bytes_in_hex(cls, value: SecretStr) -> SecretStr:
+        if not _ED25519_SEED.fullmatch(value.get_secret_value()):
+            msg = "must be the 32-byte Ed25519 seed as 64 hex characters"
+            raise ValueError(msg)
+        return value
 
 
 class OperatorSettings(BaseSettings):

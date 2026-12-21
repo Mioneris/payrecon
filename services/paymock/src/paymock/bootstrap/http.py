@@ -9,9 +9,17 @@ from fastapi import FastAPI
 from kit.db.readiness import DatabaseReadiness
 from kit.http.app import create_http_app
 from kit.http.health import ReadinessCheck
+from kit.logging import configure_logging
 from paymock.bootstrap.container import API_PREFIX, SERVICE, http_container
-from paymock.bootstrap.settings import ApiSettings, Settings
+from paymock.bootstrap.settings import ApiSettings, Settings, load_api_settings, load_settings
 from paymock.presentation.http import deliveries, events, faults, payments
+
+
+def create_app_from_env() -> FastAPI:
+    """The factory uvicorn calls in each worker: a worker is spawned, nothing of the parent process carries over."""
+    settings = load_settings()
+    configure_logging(service=f"{SERVICE}-api", level=settings.logging.level)
+    return create_app(settings, load_api_settings())
 
 
 def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
