@@ -11,10 +11,11 @@ from kit.http.app import create_http_app
 from kit.http.health import ReadinessCheck
 from paymock.bootstrap.container import API_PREFIX, SERVICE, http_container
 from paymock.bootstrap.settings import ApiSettings, Settings
+from paymock.presentation.http import events, payments
 
 
 def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
-    container = http_container(settings)
+    container = http_container(settings, api)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
@@ -34,5 +35,7 @@ def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
         readiness=readiness,
         lifespan=lifespan,
     )
+    for router in (payments.router, events.router):
+        app.include_router(router, prefix=f"{API_PREFIX}/v1")
     setup_dishka(container, app)
     return app

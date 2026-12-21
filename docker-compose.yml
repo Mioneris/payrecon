@@ -94,7 +94,12 @@ services:
   paymock-api:
     <<: *paymock-image
     command: ["api"]
-    environment: *postgres-env
+    environment:
+      <<: *postgres-env
+      # The one merchant (the shop) and how long a payment can be paid. Dev values, not secrets.
+      PAYMOCK_MERCHANT_ID: ${PAYMOCK_MERCHANT_ID:-0193f1d2-7c00-7000-8000-000000000001}
+      PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
+      PAYMOCK_PAYMENT_TTL_S: ${PAYMOCK_PAYMENT_TTL_S:-1800}
     ports:
       - "8001:8000"
     healthcheck:
