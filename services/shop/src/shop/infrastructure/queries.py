@@ -1,8 +1,8 @@
 """Read side of the shop: views for the client, offset pages by id (D-0018).
 
-The catalog and the customers go by id ascending, a customer's orders and ledger entries newest first (UUIDv7 ids are
-time-ordered). The id is unique, so the order is stable without a second key. ``count`` has the ``WHERE`` and ``JOIN``
-of ``list`` and no ``ORDER BY``, ``LIMIT`` or ``OFFSET``.
+The catalog and the customers go by id ascending, a customer's orders, ledger entries and top-ups newest first
+(UUIDv7 ids are time-ordered). The id is unique, so the order is stable without a second key. ``count`` has the
+``WHERE`` and ``JOIN`` of ``list`` and no ``ORDER BY``, ``LIMIT`` or ``OFFSET``.
 """
 
 import uuid
@@ -12,14 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from kit.authz import Scope
 from kit.pagination import OffsetPageRequest
-from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView
-from shop.infrastructure.persistence.mapper import ledger_entry_to_domain, order_to_domain, product_to_domain
+from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView, TopUpView
+from shop.infrastructure.persistence.mapper import (
+    ledger_entry_to_domain,
+    order_to_domain,
+    product_to_domain,
+    top_up_to_domain,
+)
 from shop.infrastructure.persistence.models import (
     AccountModel,
     CustomerModel,
     LedgerEntryModel,
     OrderModel,
     ProductModel,
+    TopUpModel,
 )
 from shop.infrastructure.persistence.visibility import visible
 
@@ -119,4 +125,31 @@ class SqlLedgerQueries:
             .join(AccountModel, AccountModel.id == LedgerEntryModel.account_id)
             .where(AccountModel.customer_id == customer_id)
         )
+        return await self._session.scalar(statement) or 0
+
+
+class SqlTopUpQueries:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def get(self, top_up_id: uuid.UUID, customer_id: uuid.UUID) -> TopUpView | None:
+        # The owner is part of the WHERE: someone else's top-up reads as missing.
+        model = await self._session.scalar(
+            select(TopUpModel).where(TopUpModel.id == top_up_id, TopUpModel.customer_id == customer_id)
+        )
+        return TopUpView.of(top_up_to_domain(model)) if model is not None else None
+
+    async def list(self, customer_id: uuid.UUID, page: OffsetPageRequest) -> list[TopUpView]:
+        # Served by ix_top_ups_customer_id_id: WHERE customer_id = ? ORDER BY id DESC.
+        statement = (
+            select(TopUpModel)
+            .where(TopUpModel.customer_id == customer_id)
+            .order_by(TopUpModel.id.desc())
+            .offset(page.offset)
+            .limit(page.limit)
+        )
+        return [TopUpView.of(top_up_to_domain(model)) for model in await self._session.scalars(statement)]
+
+    async def count(self, customer_id: uuid.UUID) -> int:
+        statement = select(func.count()).select_from(TopUpModel).where(TopUpModel.customer_id == customer_id)
         return await self._session.scalar(statement) or 0

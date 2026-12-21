@@ -1,20 +1,38 @@
 """Request and response bodies.
 
-Money leaves as a decimal string with two places (``"80.00"``): a JSON number is a double. No body carries money in:
-the server takes an order's amount from the catalog, so ``extra="forbid"`` refuses a client's ``amount`` or ``price``.
+Money travels as a decimal string with two places (``"80.00"``): a JSON number is a double. The one body that carries
+money in is a top-up's sum, a string of the canon's form (``Amount``); an order's amount comes from the catalog, so
+``extra="forbid"`` refuses a client's ``amount`` or ``price`` there.
 """
 
 import uuid
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal, Self
+from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from kit.pagination import OffsetPage
-from shop.application.views import AccountView, CustomerView, LedgerEntryView, LoginView, OrderView, ProductView
+from shop.application.views import (
+    AccountView,
+    CustomerView,
+    LedgerEntryView,
+    LoginView,
+    OrderView,
+    ProductView,
+    TopUpCreatedView,
+    TopUpView,
+    WebhookOutcome,
+)
 from shop.domain.ledger import LedgerEntryKind
 from shop.domain.order import OrderStatus
+from shop.domain.top_up import CreditedVia, TopUpStatus
+
+# A non-negative decimal with up to 16 digits before the point and two after: what numeric(18, 2) holds. The domain
+# decides the limits (``top_up_amount_out_of_range``), so the client learns the rule, not the pattern.
+Amount = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$")]
+# Printable ASCII without spaces, as paymock takes it: a key is an identifier the client made, not text.
+IDEMPOTENCY_KEY_PATTERN: Final = r"^[\x21-\x7e]{1,255}$"
 
 
 class DemoLoginIn(BaseModel):
@@ -170,3 +188,115 @@ class LedgerEntryPageOut(BaseModel):
             limit=page.limit,
             offset=page.offset,
         )
+
+
+class TopUpIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    amount: Annotated[Amount, Field(examples=["25.50"])]
+
+
+class TopUpOut(BaseModel):
+    """A top-up as its owner sees it: the shop's status, nothing of the operator's payment."""
+
+    id: uuid.UUID
+    amount: Decimal
+    currency: str
+    status: TopUpStatus
+    credited_via: CreditedVia | None
+    credited_at: datetime | None
+    created_at: datetime
+
+    @classmethod
+    def of(cls, view: TopUpView) -> Self:
+        return cls(
+            id=view.id,
+            amount=view.amount,
+            currency=view.currency,
+            status=view.status,
+            credited_via=view.credited_via,
+            credited_at=view.credited_at,
+            created_at=view.created_at,
+        )
+
+
+class TopUpCreatedOut(TopUpOut):
+    """The answer to creating a top-up: the operator's payment and the secret the browser confirms it with.
+
+    Only here: the secret is not stored and no other answer carries it (D-0031). ``payment_id`` is null when the
+    operator refused to make a payment; ``client_secret`` is null then and once the top-up has ended.
+    """
+
+    payment_id: uuid.UUID | None
+    client_secret: str | None
+
+    @classmethod
+    def of_created(cls, view: TopUpCreatedView) -> Self:
+        return cls.model_validate(
+            {
+                **TopUpOut.of(view.top_up).model_dump(),
+                "payment_id": view.payment_id,
+                "client_secret": view.client_secret,
+            }
+        )
+
+
+class TopUpPageOut(BaseModel):
+    items: list[TopUpOut]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def of(cls, page: OffsetPage[TopUpView]) -> Self:
+        return cls(
+            items=[TopUpOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
+
+
+class WebhookAckOut(BaseModel):
+    outcome: WebhookOutcome
+
+
+_STRING: Final = {"type": "string"}
+_UUID: Final = {"type": "string", "format": "uuid"}
+_MOMENT: Final = {"type": "string", "format": "date-time"}
+OPERATOR_EVENT_SCHEMA: Final[dict[str, Any]] = {
+    "title": "EventIn",
+    "description": (
+        "Событие оператора (paymock `EventOut`) байт в байт, как его подписал оператор. Тело не разбирается схемой: "
+        "подпись `Paymock-Signature` проверяется над сырыми байтами до разбора."
+    ),
+    "type": "object",
+    "required": ["id", "type", "seq", "created_at", "data"],
+    "properties": {
+        "id": _UUID,
+        "type": {"type": "string", "examples": ["payment.succeeded", "payment.failed", "payment.expired"]},
+        "seq": {"type": "integer"},
+        "created_at": _MOMENT,
+        "data": {
+            "type": "object",
+            "required": ["object"],
+            "properties": {
+                "object": {
+                    "type": "object",
+                    "required": ["id", "merchant_reference", "amount", "currency", "status"],
+                    "properties": {
+                        "id": _UUID,
+                        "merchant_reference": _STRING,
+                        "amount": {"type": "string", "examples": ["25.50"]},
+                        "currency": _STRING,
+                        "status": _STRING,
+                        "card_last4": {"type": ["string", "null"]},
+                        "failure_code": {"type": ["string", "null"]},
+                        "expires_at": _MOMENT,
+                        "created_at": _MOMENT,
+                        "updated_at": _MOMENT,
+                    },
+                }
+            },
+        },
+    },
+}
+"""The webhook's body for OpenAPI only, inline: nested pydantic models would leave ``#/$defs/…`` references that
+``openapi_extra`` does not resolve (fastapi 0.142.2, pydantic 2.13.5)."""

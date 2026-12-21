@@ -100,11 +100,16 @@ services:
   migrate-paymock:
     <<: [*paymock-image, *migrate]
 
-  # The API does not publish to NATS, so it neither waits for nor checks the broker.
+  # The API does not publish to NATS, so it neither waits for nor checks the broker. It is paymock's merchant: the same
+  # key and webhook secret as paymock's, one merchant on both ends. Dev values, not secrets.
   shop-api:
     <<: *shop-image
     command: ["api"]
-    environment: *postgres-env
+    environment:
+      <<: *postgres-env
+      OPERATOR_API_URL: http://paymock-api:8000/api/paymock
+      OPERATOR_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
+      OPERATOR_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
     ports:
       - "${PUBLISH_SHOP_PORT:-8000}:8000"
     healthcheck:
@@ -115,6 +120,8 @@ services:
     depends_on:
       migrate-shop:
         condition: service_completed_successfully
+      paymock-api:
+        condition: service_healthy
 
   paymock-api:
     <<: *paymock-image
@@ -143,7 +150,7 @@ services:
     environment:
       <<: [*postgres-env, *paymock-delivery-env]
       NATS_HOST: nats
-      # The shop's webhook endpoint arrives in 4.1: until then deliveries end `failed`. Dev secret, not a real one.
+      # The shop's webhook endpoint (4.1). Dev secret, not a real one: shop-api verifies with the same value.
       PAYMOCK_MERCHANT_WEBHOOK_URL: ${PAYMOCK_MERCHANT_WEBHOOK_URL:-http://shop-api:8000/api/shop/v1/webhooks/operator}
       PAYMOCK_MERCHANT_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
     depends_on:

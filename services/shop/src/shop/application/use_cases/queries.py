@@ -8,9 +8,16 @@ import uuid
 
 from kit.authz import CurrentPrincipal, Scope
 from kit.pagination import OffsetPage, OffsetPageRequest, offset_page
-from shop.application.ports import AccountQueries, CustomerQueries, LedgerQueries, OrderQueries, ProductQueries
-from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView
-from shop.domain.errors import AccountNotFoundError, OrderNotFoundError
+from shop.application.ports import (
+    AccountQueries,
+    CustomerQueries,
+    LedgerQueries,
+    OrderQueries,
+    ProductQueries,
+    TopUpQueries,
+)
+from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView, TopUpView
+from shop.domain.errors import AccountNotFoundError, OrderNotFoundError, TopUpNotFoundError
 
 
 class ListDemoCustomers:
@@ -82,6 +89,35 @@ class ListLedgerEntries:
         self._principal = principal
 
     async def __call__(self, page: OffsetPageRequest) -> OffsetPage[LedgerEntryView]:
+        actor = await self._principal.get()
+        return offset_page(
+            await self._queries.list(actor.user_id, page), await self._queries.count(actor.user_id), page
+        )
+
+
+class GetTopUp:
+    """The actor's own top-up; someone else's is as missing as one that does not exist."""
+
+    def __init__(self, queries: TopUpQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, top_up_id: uuid.UUID) -> TopUpView:
+        actor = await self._principal.get()
+        view = await self._queries.get(top_up_id, actor.user_id)
+        if view is None:
+            raise TopUpNotFoundError(extra={"top_up_id": str(top_up_id)})
+        return view
+
+
+class ListTopUps:
+    """The actor's own top-ups, newest first."""
+
+    def __init__(self, queries: TopUpQueries, principal: CurrentPrincipal) -> None:
+        self._queries = queries
+        self._principal = principal
+
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[TopUpView]:
         actor = await self._principal.get()
         return offset_page(
             await self._queries.list(actor.user_id, page), await self._queries.count(actor.user_id), page

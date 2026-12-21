@@ -1,9 +1,11 @@
 """dishka providers of the service."""
 
 import uuid
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
 
+import httpx2
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from dishka import (
     Provider,
@@ -14,6 +16,7 @@ from dishka import (
 from kit.auth.authenticator import Authenticator
 from kit.auth.revocation import NoRevocations, RevocationList
 from kit.auth.tokens import TokenIssuer, TokenVerifier
+from kit.http.client import create_http_client
 from kit.ids import Clock
 from shop.application.ports import (
     AccessTokens,
@@ -24,31 +27,48 @@ from shop.application.ports import (
     LedgerRepository,
     OrderQueries,
     OrderRepository,
+    PaymentOperator,
     ProductQueries,
     ProductRepository,
+    TopUpQueries,
+    TopUpRepository,
+    WebhookJournal,
 )
-from shop.application.use_cases.commands import DemoLogin, PayOrder, PlaceOrder
+from shop.application.use_cases.commands import (
+    CreateTopUp,
+    DemoLogin,
+    PayOrder,
+    PlaceOrder,
+    ReceiveOperatorWebhook,
+    SettleTopUp,
+)
 from shop.application.use_cases.queries import (
     GetAccount,
     GetOrder,
+    GetTopUp,
     ListDemoCustomers,
     ListLedgerEntries,
     ListOrders,
     ListProducts,
+    ListTopUps,
 )
-from shop.bootstrap.settings import DemoAuthSettings
+from shop.bootstrap.settings import DemoAuthSettings, OperatorSettings
+from shop.infrastructure.operator import PaymockOperator
 from shop.infrastructure.queries import (
     SqlAccountQueries,
     SqlCustomerQueries,
     SqlLedgerQueries,
     SqlOrderQueries,
     SqlProductQueries,
+    SqlTopUpQueries,
 )
 from shop.infrastructure.repositories import (
     SqlAccountRepository,
     SqlLedgerRepository,
     SqlOrderRepository,
     SqlProductRepository,
+    SqlTopUpRepository,
+    SqlWebhookJournal,
 )
 from shop.infrastructure.tokens import KitAccessTokens
 
@@ -98,6 +118,39 @@ class DemoAuthProvider(Provider):
     authenticator = provide(Authenticator)
 
 
+class OperatorProvider(Provider):
+    """The payment operator: one HTTP client for the life of the process, closed with the container."""
+
+    scope = Scope.APP
+
+    def __init__(self, settings: OperatorSettings, service: str) -> None:
+        super().__init__()
+        self._settings = settings
+        self._service = service
+
+    @provide
+    async def http_client(self) -> AsyncIterator[httpx2.AsyncClient]:
+        client = create_http_client(
+            service=self._service,
+            timeout_s=self._settings.timeout_s,
+            connect_timeout_s=self._settings.connect_timeout_s,
+        )
+        try:
+            yield client
+        finally:
+            await client.aclose()
+
+    @provide
+    def operator(self, client: httpx2.AsyncClient, clock: Clock) -> PaymentOperator:
+        return PaymockOperator(
+            client=client,
+            base_url=str(self._settings.api_url),
+            api_key=self._settings.api_key.get_secret_value(),
+            webhook_secret=self._settings.webhook_secret.get_secret_value(),
+            clock=clock,
+        )
+
+
 class PersistenceProvider(Provider):
     scope = Scope.REQUEST
 
@@ -110,12 +163,15 @@ class PersistenceProvider(Provider):
     customer_queries = provide(SqlCustomerQueries, provides=CustomerQueries)
     account_queries = provide(SqlAccountQueries, provides=AccountQueries)
     ledger_queries = provide(SqlLedgerQueries, provides=LedgerQueries)
+    top_ups = provide(SqlTopUpRepository, provides=TopUpRepository)
+    top_up_queries = provide(SqlTopUpQueries, provides=TopUpQueries)
+    webhook_journal = provide(SqlWebhookJournal, provides=WebhookJournal)
 
 
 class HttpUseCasesProvider(Provider):
     """Use cases of HTTP entries: those of a customer read the actor from ``CurrentPrincipal``.
 
-    ``CreditTopUp`` is not here: it has no HTTP entry, receiving top-ups registers it where it is called from.
+    ``SettleTopUp`` is a step of the operator's webhook, not an entry: it runs in the webhook's unit of work.
     """
 
     scope = Scope.REQUEST
@@ -129,3 +185,8 @@ class HttpUseCasesProvider(Provider):
     pay_order = provide(PayOrder)
     get_account = provide(GetAccount)
     list_ledger_entries = provide(ListLedgerEntries)
+    create_top_up = provide(CreateTopUp)
+    get_top_up = provide(GetTopUp)
+    list_top_ups = provide(ListTopUps)
+    settle_top_up = provide(SettleTopUp)
+    receive_operator_webhook = provide(ReceiveOperatorWebhook)

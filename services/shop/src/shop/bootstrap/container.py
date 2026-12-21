@@ -6,9 +6,10 @@ from dishka import AsyncContainer, Provider, make_async_container
 from dishka.integrations.fastapi import FastapiProvider
 
 from kit.errors import AppError
-from kit.ioc import DatabaseProvider, HttpPrincipalProvider, RuntimeProvider
-from shop.bootstrap.providers import DemoAuthProvider, HttpUseCasesProvider, PersistenceProvider
+from kit.ioc import DatabaseProvider, HttpPrincipalProvider, InboxProvider, RuntimeProvider
+from shop.bootstrap.providers import DemoAuthProvider, HttpUseCasesProvider, OperatorProvider, PersistenceProvider
 from shop.bootstrap.settings import ApiSettings, Settings
+from shop.infrastructure.persistence.models import INBOX
 
 SERVICE = "shop"
 # Public path prefix on the shared host; the gateway forwards it unchanged.
@@ -33,6 +34,8 @@ def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
     return make_async_container(
         *_common(settings, "api"),
         DemoAuthProvider(api.demo_auth),
+        OperatorProvider(api.operator, SERVICE),
+        InboxProvider(INBOX),
         HttpPrincipalProvider(),
         FastapiProvider(),
         HttpUseCasesProvider(),
