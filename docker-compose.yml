@@ -1,6 +1,8 @@
 # Dev environment: PostgreSQL, NATS JetStream, one-shot migrations and the API of every service.
 #   docker compose up -d --build --wait
 # Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
+# A parallel stand (another project, see docs/acceptance.md): COMPOSE_PROJECT_NAME, IMAGE_TAG and the published ports
+# PUBLISH_POSTGRES_PORT, PUBLISH_NATS_PORT, PUBLISH_NATS_MONITOR_PORT, PUBLISH_SHOP_PORT, PUBLISH_PAYMOCK_PORT.
 
 name: payrecon
 
@@ -17,14 +19,21 @@ x-shop-image: &shop-image
     context: .
     args:
       SERVICE: shop
-  image: payrecon-shop:dev
+  image: payrecon-shop:${IMAGE_TAG:-dev}
 
 x-paymock-image: &paymock-image
   build:
     context: .
     args:
       SERVICE: paymock
-  image: payrecon-paymock:dev
+  image: payrecon-paymock:${IMAGE_TAG:-dev}
+
+# The acceptance image: dependencies only, the tests are mounted read-only (tests/acceptance/Dockerfile).
+x-acceptance: &acceptance
+  build: tests/acceptance
+  image: payrecon-acceptance:${IMAGE_TAG:-dev}
+  volumes:
+    - ./tests/acceptance:/acceptance:ro
 
 # Migrations of a service: run once, exit 0. Two services migrate in parallel safely: separate schemas and
 # separate advisory-lock keys (alembic:<schema>).
@@ -48,7 +57,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql
     ports:
-      - "5432:5432"
+      - "${PUBLISH_POSTGRES_PORT:-5432}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 2s
@@ -61,8 +70,8 @@ services:
     volumes:
       - natsdata:/data
     ports:
-      - "4222:4222"
-      - "8222:8222"
+      - "${PUBLISH_NATS_PORT:-4222}:4222"
+      - "${PUBLISH_NATS_MONITOR_PORT:-8222}:8222"
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8222/healthz"]
       interval: 2s
@@ -81,7 +90,7 @@ services:
     command: ["api"]
     environment: *postgres-env
     ports:
-      - "8000:8000"
+      - "${PUBLISH_SHOP_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/shop/health', timeout=2)"]
       interval: 2s
@@ -101,7 +110,7 @@ services:
       PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
       PAYMOCK_PAYMENT_TTL_S: ${PAYMOCK_PAYMENT_TTL_S:-1800}
     ports:
-      - "8001:8000"
+      - "${PUBLISH_PAYMOCK_PORT:-8001}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/paymock/health', timeout=2)"]
       interval: 2s
@@ -113,19 +122,45 @@ services:
 
   # Black-box acceptance against this compose (D-0007), outside a plain `up`:
   #   docker compose up -d --wait && docker compose --profile acceptance run --rm acceptance
+  # It also arranges its own customers straight in PostgreSQL (D-0023): the same POSTGRES_* as the services.
   acceptance:
+    <<: *acceptance
     profiles: ["acceptance"]
-    build: tests/acceptance
-    image: payrecon-acceptance:dev
-    volumes:
-      - ./tests/acceptance:/acceptance:ro
     environment:
+      <<: *postgres-env
       SHOP_URL: http://shop-api:8000/api/shop
       PAYMOCK_URL: http://paymock-api:8000/api/paymock
+      PAYMOCK_SHORT_TTL_URL: http://paymock-api-short-ttl:8000/api/paymock
+      PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
     depends_on:
       shop-api:
         condition: service_healthy
       paymock-api:
+        condition: service_healthy
+      paymock-api-short-ttl:
+        condition: service_healthy
+
+  # A second operator API for the expiry scenario only (D-0022): same image and database, a 2 s payment TTL, no
+  # published port. `extends` keeps every other setting of paymock-api.
+  paymock-api-short-ttl:
+    extends:
+      service: paymock-api
+    profiles: ["acceptance"]
+    environment:
+      PAYMOCK_PAYMENT_TTL_S: "2"
+    ports: !reset []
+
+  # Load probe of the shop API, outside a plain `up`; parameters go as arguments:
+  #   docker compose --profile load run --rm load --concurrency 50 --duration 30
+  load:
+    <<: *acceptance
+    profiles: ["load"]
+    entrypoint: ["python", "-m", "load"]
+    environment:
+      <<: *postgres-env
+      SHOP_URL: http://shop-api:8000/api/shop
+    depends_on:
+      shop-api:
         condition: service_healthy
 
 volumes:

@@ -1,3 +1,5 @@
 # Dependencies of the acceptance container only — not part of the uv workspace (D-0007).
 pytest==8.4.2
 httpx==0.28.1
+# Arranges the run's customers straight in PostgreSQL (D-0023): the shop has no endpoint to create one.
+psycopg[binary]==3.3.10
