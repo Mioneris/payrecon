@@ -128,6 +128,9 @@ class HttpSettings(BaseSettings):
     # Requests one worker serves at once; past it a request is refused at once with 503 instead of queueing. Equal to
     # the Redis pool (REDIS_MAX_CONNECTIONS): the refusal comes before a starved pool turns requests into 500s.
     max_in_flight: int = Field(default=100, ge=1)
+    # Processes of the API role (uvicorn workers on one socket). Each has its own max_in_flight and its own database
+    # pool, so the role holds up to workers x (pool_size + max_overflow) connections.
+    workers: int = Field(default=1, ge=1)
     # A GET or HEAD that has not started its answer by then gets 504; a write is never cut off.
     read_timeout_s: float = Field(default=10.0, gt=0)
     # Idle keep-alive kept above the ingress upstream keep-alive (60 s by default): otherwise the proxy reuses a

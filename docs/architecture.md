@@ -22,7 +22,7 @@
 
 | Процесс | Команда | Что делает |
 |---|---|---|
-| `api` | `python -m <svc> api` | HTTP API сервиса на порту 8000 внутри контейнера |
+| `api` | `python -m <svc> api` | HTTP API сервиса на порту 8000 внутри контейнера; `HTTP_WORKERS` воркеров uvicorn на одном сокете (в compose `shop` — 4, `paymock` — 2), см. [Воркеры API и соединения PostgreSQL](#воркеры-api-и-соединения-postgresql) |
 | `worker` | `python -m paymock worker` | задачи Taskiq: диспетчер и отправка вебхуков, истечение неоплаченных платежей; реплик сколько угодно |
 | `scheduler` | `python -m paymock scheduler` | кикает периодические задачи (диспетчер доставок раз в 1 с, сверка истечения раз в 2 с); **ровно одна реплика** |
 | `worker` | `python -m shop worker` | задачи Taskiq: сверка с лентой оператора по расписанию, очистка отметок inbox; реплик сколько угодно (второй запуск сверки при живом первом пропускается) |
@@ -97,10 +97,14 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 ### Допущения
 
 - **Demo-вход без пароля.** Токен выдаётся любому покупателю сида по его id — это смысл demo-входа; другого входа нет.
-- **Ключ подписи в памяти.** Роль `api` при старте генерирует ключ Ed25519 и случайный `kid`; ключей нет ни в репо, ни в
-  окружении. Следствия: после рестарта `api` прежние токены отвечают 401 `token_invalid` — клиент входит заново;
-  `api` работает одной репликой. Отзыва токенов нет: токен действует до `exp` (`DEMO_AUTH_TOKEN_TTL_S`, по умолчанию
-  86400 с). Настройки `DEMO_AUTH_*` (`ISSUER`, `AUDIENCE`, `TOKEN_TTL_S`, `LEEWAY_S`) имеют значения по умолчанию.
+- **Ключ подписи — из окружения** (D-0043, заменил ключ в памяти D-0013). `DEMO_AUTH_SIGNING_SEED` — сид Ed25519,
+  64 hex-символа, один на все воркеры и реплики `api`: токен, выданный одним воркером, принимает любой, и рестарт `api`
+  токены не обесценивает. `kid` — первые 16 hex SHA-256 открытого ключа: со сменой сида прежние токены отвечают 401
+  `token_invalid`, клиент входит заново. Без сида или с сидом не того вида `api` не стартует. Dev-значение — в
+  `docker-compose.yml` и `.env.example`, оно не секрет; вне dev сид задаётся своим
+  (`python -c "import secrets; print(secrets.token_hex(32))"`). Отзыва токенов нет: токен действует до `exp`
+  (`DEMO_AUTH_TOKEN_TTL_S`, по умолчанию 86400 с). Остальные `DEMO_AUTH_*` (`ISSUER`, `AUDIENCE`, `TOKEN_TTL_S`,
+  `LEEWAY_S`) имеют значения по умолчанию.
 - **Каталог — сид без управления.** Ручек создания и изменения товаров нет; сумму заказа сервер берёт из цены
   товара на момент создания, клиент цену не передаёт (поле `amount` или `price` в теле — 422).
 - **Заказ — один товар.** Количества и позиций нет.
@@ -165,6 +169,8 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 | `OPERATOR_API_KEY` | — (dev: `${PAYMOCK_MERCHANT_API_KEY}`) | ключ магазина у оператора |
 | `OPERATOR_WEBHOOK_SECRET` | — (dev: `${PAYMOCK_MERCHANT_WEBHOOK_SECRET}`), не короче 16 | секрет подписи вебхука; только `shop-api`, `shop-worker` его не получает |
 | `SHOP_PANEL_KEY` | — (dev: `pk_payrecon_dev_panel_key`), не короче 16 | ключ панели сверки (D-0033) |
+| `DEMO_AUTH_SIGNING_SEED` | — (dev: значение в compose), 64 hex | сид Ed25519 подписи токенов demo-входа (D-0043) |
+| `HTTP_WORKERS` | 1 (compose: `${SHOP_API_WORKERS:-4}`) | воркеры uvicorn роли `api` |
 | `OPERATOR_TIMEOUT_S` / `OPERATOR_CONNECT_TIMEOUT_S` | 5 / 2 | таймауты вызова оператора |
 
 ## Списки
@@ -336,6 +342,41 @@ soft delete) и `webhook_deliveries` (FK на событие и правило; 
 | `GET /api/<svc>/ready` | 200 `{"status":"ready","failed":[]}`, если доступен PostgreSQL; иначе 503 `{"status":"unavailable","failed":["postgres"]}` |
 
 OpenAPI — `/api/<svc>/openapi.json`, Swagger UI — `/api/<svc>/docs`.
+
+## Воркеры API и соединения PostgreSQL
+
+Решение — D-0043. Роль `api` обоих сервисов запускает `HTTP_WORKERS` воркеров uvicorn (по умолчанию 1): родитель
+проверяет окружение и связывает сокет, воркеры — отдельные процессы (`spawn`), каждый сам собирает приложение
+фабрикой `<svc>.bootstrap.http:create_app_from_env`. Входящие соединения распределяет ядро; упавший воркер
+супервизор uvicorn поднимает заново, SIGTERM передаёт воркерам.
+
+У каждого воркера свои `HTTP_MAX_IN_FLIGHT` (100) и пул БД. Роль `api` с N воркерами принимает до N × 100 запросов
+сразу; сверх этого — по-прежнему мгновенный 503 `overloaded` с `Retry-After`. Ключ demo-входа общий
+(`DEMO_AUTH_SIGNING_SEED`), поэтому запросы одного покупателя могут попадать в разные воркеры.
+
+**Бюджет соединений.** Каждый процесс с БД держит до `POSTGRES_POOL_SIZE + POSTGRES_MAX_OVERFLOW` = 10 + 10 = 20
+соединений. Сумма по процессам должна уложиться в `max_connections` PostgreSQL:
+
+```
+Σ процессов × (pool_size + max_overflow) + разовые клиенты + superuser_reserved_connections ≤ max_connections
+```
+
+| Процесс compose | Процессов с БД | Соединений, не больше |
+|---|---|---|
+| `shop-api` | 4 воркера | 80 |
+| `paymock-api` | 2 воркера | 40 |
+| `paymock-api-short-ttl` (профиль `acceptance`) | 1 воркер | 20 |
+| `shop-worker` | 1 | 20 |
+| `paymock-worker` | 1 | 20 |
+| `shop-scheduler`, `paymock-scheduler` | — (только NATS) | 0 |
+| `acceptance` / `load` (профили) | по одному соединению | 1–2 |
+| служебные PostgreSQL (`superuser_reserved_connections`) | — | 3 |
+| **Итого** | | **≤ 185** |
+
+PostgreSQL в compose запущен с `max_connections=200` (`POSTGRES_MAX_CONNECTIONS`; по умолчанию у PostgreSQL 100, его
+бы не хватило). Пул на процесс не уменьшен: при всплеске запрос, которому не досталось соединения, ждёт его в пуле, и
+меньший пул удлинил бы это ожидание. Больше воркеров или реплик worker — пересчитать сумму и поднять
+`POSTGRES_MAX_CONNECTIONS` либо уменьшить `POSTGRES_POOL_SIZE` / `POSTGRES_MAX_OVERFLOW`.
 
 ## Порты dev-окружения
 
