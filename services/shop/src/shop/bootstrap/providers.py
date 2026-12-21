@@ -52,7 +52,7 @@ from shop.application.use_cases.queries import (
     ListProducts,
     ListTopUps,
 )
-from shop.bootstrap.settings import DemoAuthSettings, OperatorSettings
+from shop.bootstrap.settings import DemoAuthSettings, OperatorSettings, OperatorWebhookSettings
 from shop.infrastructure.operator import PaymockOperator
 from shop.infrastructure.queries import (
     SqlAccountQueries,
@@ -119,14 +119,18 @@ class DemoAuthProvider(Provider):
 
 
 class OperatorProvider(Provider):
-    """The payment operator: one HTTP client for the life of the process, closed with the container."""
+    """The payment operator: one HTTP client for the life of the process, closed with the container.
+
+    ``webhook`` is the secret of the operator's webhook, given only to the role that receives it.
+    """
 
     scope = Scope.APP
 
-    def __init__(self, settings: OperatorSettings, service: str) -> None:
+    def __init__(self, settings: OperatorSettings, service: str, webhook: OperatorWebhookSettings | None) -> None:
         super().__init__()
         self._settings = settings
         self._service = service
+        self._webhook = webhook
 
     @provide
     async def http_client(self) -> AsyncIterator[httpx2.AsyncClient]:
@@ -146,7 +150,7 @@ class OperatorProvider(Provider):
             client=client,
             base_url=str(self._settings.api_url),
             api_key=self._settings.api_key.get_secret_value(),
-            webhook_secret=self._settings.webhook_secret.get_secret_value(),
+            webhook_secret=self._webhook.webhook_secret.get_secret_value() if self._webhook is not None else None,
             clock=clock,
         )
 

@@ -276,6 +276,22 @@ class OperatorEvent:
     currency: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedEvent:
+    """An event of the operator's feed and the moment the operator wrote it."""
+
+    event: OperatorEvent
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedPage:
+    """A stretch of the operator's feed in its order (D-0017); ``total`` is the length of the whole feed now."""
+
+    items: list[FeedEvent]
+    total: int
+
+
 class OperatorRejectedError(Exception):
     """The operator refused the request itself (a 4xx other than 429): repeating it will not help.
 
@@ -290,8 +306,8 @@ class OperatorRejectedError(Exception):
 class PaymentOperator(Protocol):
     """The payment operator, in the shape of payment intents and events (D-0009).
 
-    ``create_payment`` and ``get_payment`` raise ``OperatorUnavailableError`` when the operator cannot answer now and
-    ``OperatorRejectedError`` when it refuses.
+    ``create_payment``, ``get_payment`` and ``list_events`` raise ``OperatorUnavailableError`` when the operator cannot
+    answer now and ``OperatorRejectedError`` when it refuses.
     """
 
     async def create_payment(self, *, idempotency_key: str, merchant_reference: str, amount: Money) -> OperatorPayment:
@@ -299,6 +315,10 @@ class PaymentOperator(Protocol):
         ...
 
     async def get_payment(self, payment_id: uuid.UUID) -> OperatorPayment: ...
+
+    async def list_events(self, *, offset: int, limit: int) -> FeedPage:
+        """Up to ``limit`` events of the feed from position ``offset``; a type the shop does not know has no outcome."""
+        ...
 
     def parse_event(self, body: bytes, signature: str | None) -> OperatorEvent | None:
         """The event of a signed request body; ``None`` — signed, but not an event.

@@ -1,4 +1,4 @@
-"""The payment operator over HTTP: paymock's payments for the merchant's key, and the signed events of its webhook.
+"""The payment operator over HTTP: paymock's payments and feed for the merchant's key, the signed webhook events.
 
 Infrastructure does not import bootstrap: the settings come as plain values, unwrapped by the provider. Failures are
 sorted by whether a repeat may help: no answer, 5xx and 429 are ``OperatorUnavailableError`` (503 at the shop's edge,
@@ -7,6 +7,7 @@ the client repeats with the same key); any other 4xx is ``OperatorRejectedError`
 
 import logging
 import uuid
+from datetime import datetime
 from decimal import Decimal
 from http import HTTPStatus
 from typing import Annotated, Any, Final
@@ -16,13 +17,21 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from kit.ids import Clock
 from kit.webhooks import WebhookSignatureError, verify
-from shop.application.ports import OperatorEvent, OperatorPayment, OperatorRejectedError, PaymentOutcome
+from shop.application.ports import (
+    FeedEvent,
+    FeedPage,
+    OperatorEvent,
+    OperatorPayment,
+    OperatorRejectedError,
+    PaymentOutcome,
+)
 from shop.domain.errors import OperatorUnavailableError, WebhookSignatureInvalidError
 from shop.domain.money import CURRENCY, Money
 
 logger = logging.getLogger(__name__)
 
 PAYMENTS_PATH: Final = "/v1/payments"
+EVENTS_PATH: Final = "/v1/events"
 IDEMPOTENCY_KEY_HEADER: Final = "Idempotency-Key"
 # The journal keeps the raw type in varchar(64): a longer one is not an event of this operator.
 MAX_EVENT_TYPE_LENGTH: Final = 64
@@ -69,19 +78,49 @@ class _EventIn(BaseModel):
     type: Annotated[str, Field(max_length=MAX_EVENT_TYPE_LENGTH)]
     data: _EventDataIn
 
+    def to_event(self) -> OperatorEvent:
+        payment = self.data.object
+        return OperatorEvent(
+            event_id=self.id,
+            type=self.type,
+            outcome=EVENT_OUTCOMES.get(self.type),
+            payment_id=payment.id,
+            merchant_reference=payment.merchant_reference,
+            amount=payment.amount,
+            currency=payment.currency,
+        )
+
+
+class _FeedEventIn(_EventIn):
+    """An event of the feed: the webhook's body and the moment the operator wrote it."""
+
+    created_at: datetime
+
+
+class _FeedPageIn(BaseModel):
+    """paymock's ``EventPageOut``; ``limit`` and ``offset`` are the request's echo."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    items: list[_FeedEventIn]
+    total: Annotated[int, Field(ge=0)]
+
 
 class PaymockOperator:
+    """``webhook_secret`` is ``None`` in a role that receives no webhook: ``parse_event`` is then a defect of wiring."""
+
     def __init__(
         self,
         *,
         client: httpx2.AsyncClient,
         base_url: str,
         api_key: str,
-        webhook_secret: str,
+        webhook_secret: str | None,
         clock: Clock,
     ) -> None:
         self._client = client
         self._payments_url = f"{base_url.rstrip('/')}{PAYMENTS_PATH}"
+        self._events_url = f"{base_url.rstrip('/')}{EVENTS_PATH}"
         self._api_key = api_key
         self._webhook_secret = webhook_secret
         self._clock = clock
@@ -96,7 +135,25 @@ class PaymockOperator:
     async def get_payment(self, payment_id: uuid.UUID) -> OperatorPayment:
         return self._payment(await self._send("GET", f"{self._payments_url}/{payment_id}"))
 
+    async def list_events(self, *, offset: int, limit: int) -> FeedPage:
+        response = await self._send("GET", self._events_url, params={"limit": limit, "offset": offset})
+        try:
+            page = _FeedPageIn.model_validate_json(response.content)
+        except ValidationError as error:
+            # A page the shop cannot read tells nothing about where the feed is: the run cannot go on now.
+            logger.error(  # noqa: TRY400 - the operator's answer is the defect, not our code
+                "operator answered a feed page the shop cannot read", extra={"response_code": response.status_code}
+            )
+            raise OperatorUnavailableError from error
+        return FeedPage(
+            items=[FeedEvent(event=item.to_event(), created_at=item.created_at) for item in page.items],
+            total=page.total,
+        )
+
     def parse_event(self, body: bytes, signature: str | None) -> OperatorEvent | None:
+        if self._webhook_secret is None:
+            msg = "this process takes no operator webhook: the operator is wired without its secret"
+            raise RuntimeError(msg)
         if signature is None:
             logger.warning("operator webhook without a signature")
             raise WebhookSignatureInvalidError
@@ -111,16 +168,7 @@ class PaymockOperator:
             event = _EventIn.model_validate_json(body)
         except ValidationError:
             return None
-        payment = event.data.object
-        return OperatorEvent(
-            event_id=event.id,
-            type=event.type,
-            outcome=EVENT_OUTCOMES.get(event.type),
-            payment_id=payment.id,
-            merchant_reference=payment.merchant_reference,
-            amount=payment.amount,
-            currency=payment.currency,
-        )
+        return event.to_event()
 
     async def _send(self, method: str, url: str, **kwargs: Any) -> httpx2.Response:  # noqa: ANN401 - httpx's own kwargs
         headers = {"Authorization": f"Bearer {self._api_key}", **kwargs.pop("headers", {})}

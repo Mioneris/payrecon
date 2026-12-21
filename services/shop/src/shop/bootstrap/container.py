@@ -34,7 +34,7 @@ def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
     return make_async_container(
         *_common(settings, "api"),
         DemoAuthProvider(api.demo_auth),
-        OperatorProvider(api.operator, SERVICE),
+        OperatorProvider(api.operator, SERVICE, api.operator_webhook),
         InboxProvider(INBOX),
         HttpPrincipalProvider(),
         FastapiProvider(),
