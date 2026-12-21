@@ -3,7 +3,8 @@
 #   docker compose up -d --build --wait
 # Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
 # A parallel stand (another project, see docs/acceptance.md): COMPOSE_PROJECT_NAME, IMAGE_TAG and the published ports
-# PUBLISH_POSTGRES_PORT, PUBLISH_NATS_PORT, PUBLISH_NATS_MONITOR_PORT, PUBLISH_SHOP_PORT, PUBLISH_PAYMOCK_PORT.
+# PUBLISH_POSTGRES_PORT, PUBLISH_NATS_PORT, PUBLISH_NATS_MONITOR_PORT, PUBLISH_SHOP_PORT, PUBLISH_PAYMOCK_PORT,
+# PUBLISH_FRONTEND_PORT.
 # The APIs run several uvicorn workers (D-0043): SHOP_API_WORKERS, PAYMOCK_API_WORKERS. Each worker and each background
 # role holds up to POSTGRES_POOL_SIZE + POSTGRES_MAX_OVERFLOW (10 + 10) connections; max_connections of PostgreSQL is
 # raised to fit all of them (the budget: docs/architecture.md).
@@ -234,6 +235,10 @@ services:
       PAYMOCK_URL: http://paymock-api:8000/api/paymock
       PAYMOCK_SHORT_TTL_URL: http://paymock-api-short-ttl:8000/api/paymock
       PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
+      # The panel key runs a manual reconciliation; the webhook secret replays an operator's event signed as the
+      # operator would (duplicate and late webhooks). The same dev values as shop-api's, not secrets.
+      SHOP_PANEL_KEY: ${SHOP_PANEL_KEY:-pk_payrecon_dev_panel_key}
+      PAYMOCK_MERCHANT_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
     depends_on:
       shop-api:
         condition: service_healthy
@@ -254,8 +259,9 @@ services:
       HTTP_WORKERS: "1"
     ports: !reset []
 
-  # Load probe of the shop API, outside a plain `up`; parameters go as arguments:
-  #   docker compose --profile load run --rm load --concurrency 50 --duration 30
+  # Load ladder of the shop (D-0042), outside a plain `up`; parameters go as arguments. With the host's CPU and
+  # database sampling: tests/acceptance/run.sh load
+  #   docker compose --profile load run --rm load --levels 10,50,150 --duration 30
   load:
     <<: *acceptance
     profiles: ["load"]
@@ -263,8 +269,13 @@ services:
     environment:
       <<: *postgres-env
       SHOP_URL: http://shop-api:8000/api/shop
+      PAYMOCK_URL: http://paymock-api:8000/api/paymock
+      # The drain reconciles what the webhooks left pending. Dev value, the same as shop-api's.
+      SHOP_PANEL_KEY: ${SHOP_PANEL_KEY:-pk_payrecon_dev_panel_key}
     depends_on:
       shop-api:
+        condition: service_healthy
+      paymock-api:
         condition: service_healthy
 
   # The SPA behind nginx: one origin, /api/shop/ and /api/paymock/ proxied to the APIs (docs/frontend.md).
