@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Final
+from typing import Final, Self
 
 from shop.domain.errors import AmountInvalidError
 
@@ -32,3 +32,22 @@ class Money:
         if not storable:
             raise AmountInvalidError(extra={"amount": str(self.amount)})
         object.__setattr__(self, "amount", self.amount.quantize(CENT))
+
+    @classmethod
+    def zero(cls) -> Self:
+        return cls(Decimal(0))
+
+    # Arithmetic goes through the constructor, so a result that cannot be stored is refused like any other amount:
+    # a sum above ``MAX_AMOUNT`` or a difference below zero is ``AmountInvalidError``, never clamped. The domain checks
+    # the balance before it subtracts; the refusal here is the safety net, not the rule.
+    def __add__(self, other: Self) -> Self:
+        return type(self)(self.amount + other.amount)
+
+    def __sub__(self, other: Self) -> Self:
+        return type(self)(self.amount - other.amount)
+
+    def __lt__(self, other: Self) -> bool:
+        return self.amount < other.amount
+
+    def __le__(self, other: Self) -> bool:
+        return self.amount <= other.amount
