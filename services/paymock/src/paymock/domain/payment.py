@@ -76,10 +76,16 @@ class Payment(AggregateRoot[uuid.UUID]):
         )
 
     def confirm(self, *, card_number: str, now: datetime) -> None:
-        """Pay with a test card. Checked in order: the status, the deadline (inclusive), the card."""
-        self._require(PaymentStatus.REQUIRES_PAYMENT)
-        if now >= self.expires_at:
+        """Pay with a test card. Checked in order: the deadline (inclusive), the status, the card.
+
+        An expired payment answers its deadline, not a status conflict: past the deadline the answer must not depend
+        on whether the expiry reconciliation has already run.
+        """
+        if self.status is PaymentStatus.EXPIRED or (
+            self.status is PaymentStatus.REQUIRES_PAYMENT and now >= self.expires_at
+        ):
             raise PaymentExpiredError(extra={"expires_at": self.expires_at.isoformat()})
+        self._require(PaymentStatus.REQUIRES_PAYMENT)
         failure = failure_of(card_number)
         if failure is None:
             self._move(PaymentStatus.SUCCEEDED, now, PaymentSucceeded)

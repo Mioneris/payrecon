@@ -23,10 +23,13 @@
 | Процесс | Команда | Что делает |
 |---|---|---|
 | `api` | `python -m <svc> api` | HTTP API сервиса на порту 8000 внутри контейнера |
+| `worker` | `python -m paymock worker` | задачи Taskiq: диспетчер и отправка вебхуков, истечение неоплаченных платежей; реплик сколько угодно |
+| `scheduler` | `python -m paymock scheduler` | кикает периодические задачи (диспетчер доставок раз в 1 с, сверка истечения раз в 2 с); **ровно одна реплика** |
 | миграции | `alembic -c /app/alembic.ini upgrade head` | одноразовый процесс: схема сервиса и её ревизии, затем выход с кодом 0 |
 
-Пока у сервисов есть только роль `api`. Фоновые роли (`worker`, `scheduler`) появятся вместе с первой задачей,
-которой они нужны.
+У `shop` только роль `api`. Фоновые роли есть у `paymock` (D-0024): они опрашивают таблицы, outbox, relay и
+consumer нет, `api` в NATS не ходит. У фоновой роли нет HTTP: liveness-проба — `python -m kit.heartbeat` (файл,
+который обновляет event loop процесса).
 
 ```
                  ┌─────────────┐
@@ -34,12 +37,16 @@
                  └─────────────┘               │               │              │
                         ▲                      │               │              │
          migrate-shop ──┘ (схема shop)   shop-api :8000   paymock-api :8001   │
-         migrate-paymock ─────────────────────────────────────────────────────┘ (схема paymock)
-
-                 ┌────────────────┐
-                 │ nats JetStream │  брокер для фоновых ролей; API его не использует
+         migrate-paymock ─────────────────────────────────────────────────────┤ (схема paymock)
+                                                  paymock-worker ─────────────┘
+                 ┌────────────────┐                  ▲      │ POST вебхука
+                 │ nats JetStream │◀── задачи ───────┘      ▼
+                 │ PAYMOCK_TASKS  │◀── paymock-scheduler   URL магазина (shop 4.1)
                  └────────────────┘
 ```
+
+NATS — только поток задач Taskiq `PAYMOCK_TASKS` (work queue): scheduler кладёт туда периодические задачи, диспетчер
+— задачу доставки на каждую арендованную строку. API брокер не использует.
 
 Обе миграции идут параллельно в одну БД: у каждой своя схема и свой advisory-лок `alembic:<schema>`. Таблица
 `alembic_version` лежит в схеме сервиса.
@@ -131,8 +138,8 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 Ключ магазина — `Authorization: Bearer <PAYMOCK_MERCHANT_API_KEY>`: без заголовка — 401 `api_key_missing`, чужая
 схема или неверный ключ — 401 `api_key_invalid`, оба с `WWW-Authenticate: Bearer`.
 
-Порядок проверок confirm: схема тела (422 `validation_failed`) → платёж и секрет (404) → статус (409) → срок (409) →
-карта (422) → исход. Исход карты:
+Порядок проверок confirm: схема тела (422 `validation_failed`) → платёж и секрет (404) → срок (409 `payment_expired`,
+в том числе у уже истёкшего платежа) → статус (409 `payment_status_conflict`) → карта (422) → исход. Исход карты:
 
 | Номер | Статус | `failure_code` | Событие |
 |---|---|---|---|
@@ -141,8 +148,8 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 | `4000000000009995` | `failed` | `insufficient_funds` | `payment.failed` |
 
 Отказ карты — исход, а не ошибка: 200 со статусом `failed`, событие пишется. Статусы: `requires_payment` →
-`succeeded | failed | expired`, из финальных переходов нет. Переход в `expired` делает таймер (3.2); до него
-просроченный платёж остаётся `requires_payment`, а confirm отвечает 409 `payment_expired`.
+`succeeded | failed | expired`, из финальных переходов нет. В `expired` платёж переводит фоновая сверка
+(§ «Истечение платежа»); confirm после срока отвечает 409 `payment_expired` и до сверки, и после неё.
 
 **Лента без пропусков.** Событие пишется в транзакции подтверждения. Перед вставкой она берёт
 `pg_advisory_xact_lock(1885436269)` и до commit получает `seq` из `paymock.events_seq`, поэтому порядок `seq`
@@ -151,8 +158,15 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 дольше `lock_timeout` (2 с) даёт 503 `busy`, ничего не записано.
 
 Данные — схема `paymock`: `payments` (`uq (merchant_id, idempotency_key)`, сумма больше нуля, валюта `USD`, CHECK
-согласованности `card_last4`/`failure_code` со статусом) и `events` (`seq bigint` unique, FK на платёж, только
-вставка).
+согласованности `card_last4`/`failure_code` со статусом, частичный индекс `expires_at WHERE status =
+'requires_payment'` для сверки) и `events` (`seq bigint` unique, FK на платёж, только вставка); `fault_rules` и
+`webhook_deliveries` — § «Вебхуки оператора».
+
+**Истечение платежа** (D-0024). Периодическая задача `paymock-expire-overdue-payments` раз в 2 с берёт до 100
+платежей `requires_payment` с `expires_at <= now` (старший срок первым) и истекает каждый своей транзакцией:
+блокировка строки → `expired` → событие `payment.expired` → план доставки вебхука. Платёж, оплаченный в ту же
+секунду, не истекает: блокировка строки и проверка статуса дают ровно один исход и одно событие. Отказ одного платежа
+— WARNING в лог, следующий запуск попробует снова. Опоздание истечения — до интервала сверки (2 с) плюс очередь.
 
 ### Допущения
 
@@ -169,6 +183,91 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
   учётные данные.
 - **`Idempotency-Key` бессрочный**, повтор отвечает текущим состоянием платежа, а не сохранённым первым ответом.
 - **Браузер и confirm — один origin** через прокси SPA (5.1); CORS выключен.
+- **Истечение — только сверкой** раз в 2 с, без таймера на каждый платёж (D-0024): `expired` наступает в пределах
+  нескольких секунд после `expires_at`, а не ровно в срок.
+
+## Вебхуки оператора
+
+Второй канал сведений `paymock` после ленты: каждое событие отправляется магазину подписанным POST с повторами.
+Через панель можно заказать сбой доставки. Решения — D-0024 (опрос таблиц), D-0025 (панель по ключу магазина),
+D-0026 (ручная доставка мимо правил).
+
+**Поток.**
+1. Событие (`ConfirmPayment`, `ExpirePayment`) в своей транзакции, под блокировкой ленты, выбирает правило сбоя и
+   пишет строку `webhook_deliveries`. Подтверждённое событие всегда имеет доставку, откатившееся — никогда.
+2. Диспетчер `paymock-dispatch-webhook-deliveries` (раз в 1 с) одной командой арендует до 100 созревших строк
+   (`next_attempt_at <= now`, `MATERIALIZED` CTE + `FOR UPDATE SKIP LOCKED`; аренда — сдвиг `next_attempt_at` на
+   таймауты + 30 с). После commit он ставит задачу `paymock-deliver-webhook` на каждую строку; пачки повторяются, пока
+   приходят полными, но не больше 10 за запуск.
+3. Задача доставки читает доставку и событие, шлёт POST вне транзакции и записывает исход, только если доставка ещё
+   ждёт той же попытки. Неудача HTTP — исход в строке, не исключение.
+
+**Запрос.** `POST <PAYMOCK_MERCHANT_WEBHOOK_URL>`, тело — элемент ленты `GET /events` (`{id, type, seq, created_at,
+data: {object}}`, та же сериализация). Заголовки:
+
+| Заголовок | Значение |
+|---|---|
+| `Content-Type` | `application/json` |
+| `Paymock-Event-Id` | id события — ключ дедупликации у получателя |
+| `Paymock-Signature` | `t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>." + сырое тело)>`; метка — момент попытки, новая на каждой |
+| `X-Correlation-Id` | id потока в логах; у доставки — id доставки, общий для всех её попыток |
+| `User-Agent` | `payrecon/paymock` |
+
+Проверка подписи у получателя — `kit.webhooks.verify(secret, body, header, now=…, tolerance_s=300)`: одна реализация
+для отправителя (3.2) и получателя (shop, 4.1). Отказы: `malformed` (нет `t`/`v1`, не число, не hex), `expired`
+(`|now − t| > 300`, ровно 300 проходит), `mismatch` (несколько `v1` — достаточно одного совпавшего).
+
+**Исход попытки.** 2xx — `delivered`. Иной код — `http_status` с кодом. Таймаут — `timeout`. Отказ или обрыв
+соединения — `connection_error`. Редиректы не следуют. После неудачи доставка ждёт следующей попытки по расписанию;
+после последней — `failed`. Статусы доставки: `scheduled` → `scheduled | delivered | failed`; `dropped` ставится
+правилом сразу, без попыток; финальные не меняются.
+
+**Правила сбоя** (`fault_rules`): `mode` — `deliver` (как обычно), `drop` (доставка `dropped`, попыток нет), `delay`
+(первая попытка через `delay_s`, 1–3600 с); выбор события — `event_type` и/или `payment_id` (пустое поле совпадает с
+любым); `remaining` — сколько раз применить (1–1000, `null` — бессрочно, 0 — исчерпано, остаётся в истории).
+Применяется самое специфичное правило (платёж выше типа), при равенстве — старшее, затем меньший id; расходуется
+только оно. Правило действует на события, записанные после него. Снятие — soft delete. Ручная доставка правила не
+читает и не расходует.
+
+**Панель** — под `/api/paymock/v1`, ключ магазина (как у остальных ручек магазина: 401 `api_key_missing` /
+`api_key_invalid`):
+
+| Ручка | Ответ |
+|---|---|
+| `POST /fault-rules` `{mode, delay_s?, remaining?, event_type?, payment_id?}` | 201 `{id, mode, delay_s, remaining, event_type, payment_id, created_at}`; `delay` без `delay_s` или `delay_s` у другого режима — 422 `fault_rule_invalid` (`extra.field = "delay_s"`); границы, неизвестный `mode`/`event_type`, лишнее поле — 422 `validation_failed`; чужой или неизвестный платёж — 404 `payment_not_found` |
+| `GET /fault-rules?limit=&offset=` | `{items, total, limit, offset}`, новые сначала; удалённых нет, исчерпанные есть |
+| `DELETE /fault-rules/{rule_id}` | 204; нет или уже удалено — 404 `fault_rule_not_found` (`extra.rule_id`) |
+| `GET /webhook-deliveries?limit=&offset=&payment_id=` | `{items: [{id, event_id, event_type, payment_id, trigger, status, attempt, max_attempts, response_code, last_failure, fault, next_attempt_at, delivered_at, created_at, updated_at}], total, limit, offset}`, новые сначала; `payment_id` — доставки событий одного платежа |
+| `POST /events/{event_id}/redeliver` | 202 доставка `trigger = manual`, `status = scheduled`, `attempt = 0`, `fault = null`; каждый вызов — ещё одна доставка; нет события — 404 `event_not_found` (`extra.event_id`) |
+
+**Данные.** `fault_rules` (CHECK: `delay_s` задан ровно у `delay`, границы `delay_s` и `remaining`; FK на платёж;
+soft delete) и `webhook_deliveries` (FK на событие и правило; CHECK: `next_attempt_at` задан ровно у `scheduled`,
+`delivered_at` — ровно у `delivered`, у `dropped` нет попыток; частичный индекс `next_attempt_at WHERE status =
+'scheduled'` — очередь диспетчера). Строки не удаляются.
+
+**Настройки** (роль `worker`; расписание повторов читает и `api` — для `max_attempts` журнала):
+
+| Переменная | По умолчанию | Смысл |
+|---|---|---|
+| `PAYMOCK_MERCHANT_WEBHOOK_URL` | — (dev: `http://shop-api:8000/api/shop/v1/webhooks/operator`) | куда слать |
+| `PAYMOCK_MERCHANT_WEBHOOK_SECRET` | — (dev-значение в compose), не короче 16 символов | секрет подписи |
+| `PAYMOCK_WEBHOOK_TIMEOUT_S` | 5 | таймаут ответа |
+| `PAYMOCK_WEBHOOK_CONNECT_TIMEOUT_S` | 2 | таймаут соединения |
+| `PAYMOCK_WEBHOOK_RETRY_DELAYS_S` | `[10,60,300,1800]` | паузы после попыток 1..n (JSON); попыток на одну больше |
+
+Ручки приёма в `shop` до 4.1 нет: в dev доставки заканчиваются `failed`.
+
+### Допущения вебхуков
+
+Числа и форма подписи не сверены с первоисточником (страниц Stripe и Standard Webhooks нет в белом списке источников):
+- **5 попыток**: сразу, затем через 10 с, 1 мин, 5 мин, 30 мин (≈36 мин); без jitter — ради детерминизма мока;
+- **таймаут 5 с, соединение 2 с**; успех — только 2xx, любой иной код — неудача без разбора 4xx;
+- **подпись** по форме `Stripe-Signature`, окно допуска 300 с проверяет получатель;
+- **доставка не позже ~1–2 с** после события (опрос раз в секунду, D-0024);
+- **порядок доставок одного платежа не гарантирован, дубль возможен** (аренда истекла при живой отправке, повтор
+  задачи после сбоя БД): получатель дедуплицирует по `Paymock-Event-Id`;
+- **правило выбирается под блокировкой ленты**: она удерживается на выбор правила и вставку доставки дольше, чем в
+  3.1; замер — в нагрузке 6.2.
 
 ## Health
 
@@ -191,7 +290,7 @@ OpenAPI — `/api/<svc>/openapi.json`, Swagger UI — `/api/<svc>/docs`.
 ## Запуск
 
 ```bash
-docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API (ждёт healthcheck)
+docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API, worker и scheduler paymock
 curl localhost:8000/api/shop/ready
 curl localhost:8001/api/paymock/ready
 docker compose down                   # тома pgdata и natsdata остаются; -v удаляет данные

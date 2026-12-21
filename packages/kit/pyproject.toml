@@ -9,6 +9,8 @@ dependencies = [
     "dishka>=1.10,<2",
     "dishka-faststream>=0.7,<0.8",
     "fastapi>=0.142,<1",
+    # Outgoing HTTP (paymock webhooks, later clients): a fork of httpx 0.28 under new names (decision B11).
+    "httpx2>=2.18,<3",
     "faststream[nats]>=0.7.7,<0.8",
     "nats-py>=2.16,<3",
     "pydantic>=2.13,<3",
