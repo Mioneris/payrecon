@@ -60,3 +60,36 @@ class ApiKeyInvalidError(UnauthenticatedError):
 
     code = "api_key_invalid"
     default_message = "Неверный ключ магазина"
+
+
+class FaultRuleInvalidError(RuleViolationError):
+    """The rule's fields contradict each other or leave the bounds; ``extra["field"]`` names the field."""
+
+    code = "fault_rule_invalid"
+    default_message = "Некорректное правило сбоя"
+
+
+class FaultRuleNotFoundError(NotFoundError):
+    """No such rule, or it has been deleted."""
+
+    code = "fault_rule_not_found"
+    default_message = "Правило сбоя не найдено"
+
+
+class FaultRuleExhaustedError(ConflictError):
+    """A spent rule was asked to apply again: a defect, an exhausted rule is never chosen."""
+
+    code = "fault_rule_exhausted"
+    default_message = "Правило сбоя исчерпано"
+
+
+class EventNotFoundError(NotFoundError):
+    code = "event_not_found"
+    default_message = "Событие не найдено"
+
+
+class DeliveryStatusConflictError(ConflictError):
+    """An attempt's outcome for a delivery that is already final; internal, never reaches HTTP."""
+
+    code = "delivery_status_conflict"
+    default_message = "Доставка уже завершена"
