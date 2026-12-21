@@ -12,7 +12,7 @@
 
 ```bash
 tests/acceptance/run.sh          # последняя строка — acceptance: PASS | FAIL, код возврата — итог
-tests/acceptance/run.sh load     # нагрузка лесенкой 10/50/150 с замером CPU и планами горячих выборок
+tests/acceptance/run.sh load     # нагрузка лесенкой 10/50/150/1000 с замером CPU и планами горячих выборок
 ```
 
 На хосте нужны Docker с compose и POSIX `sh`. Набор без рестарта — теми же командами, что и раньше:
@@ -62,14 +62,23 @@ docker compose down                                               # -v — за�
 соединением, пока обе оплаты не встанут в очередь за ней, и только потом отпускает. Без этого два запроса почти всегда
 идут один за другим, и оплата без блокировки прошла бы случайно.
 
-**Где тест.** Сейчас эту проверку выполняет тест разработки
-`qa/int/shop/test_order_payment.py::test_c4_two_payments_at_once_one_is_paid_the_other_is_short` против настоящего
+**Где тест.** Описанный выше тест разработки —
+`qa/int/shop/test_order_payment.py::test_c4_two_payments_at_once_one_is_paid_the_other_is_short`, против настоящего
 PostgreSQL. Каталог `qa/` в git не входит и у проверяющего не запускается (раздел ниже).
 
 <!-- r7-acceptance -->
-Версия для проверяющего — сценарий набора acceptance: те же две оплаты через публичный HTTP, без доступа к строке
-счёта, с повтором 20 раз на свежих покупателях (гонка зависит от тайминга, один зелёный прогон её не доказывает). Запуск целиком — команда из раздела «Acceptance»; сценарий добавляется в `tests/acceptance` и
-запускается той же командой.
+Версия для проверяющего — сценарий набора acceptance
+`tests/acceptance/test_r7_concurrent_payments.py::test_two_simultaneous_payments_over_the_balance_pay_exactly_one`:
+те же две оплаты через публичный HTTP, без доступа к строке счёта, на 20 свежих покупателях (гонка зависит от
+тайминга, один зелёный прогон её не доказывает). Обе оплаты уходят по двум заранее открытым соединениям до чтения
+ответов, и тест проверяет, что их интервалы перекрылись, — гонка действительно была. Входит в `run.sh`; отдельно, на
+поднятом стенде:
+
+```bash
+docker compose --profile acceptance run --rm --build acceptance pytest -v test_r7_concurrent_payments.py
+```
+
+Подробнее о шагах теста — [acceptance.md](acceptance.md#одна-проверка).
 <!-- /r7-acceptance -->
 
 <!-- r7-proof -->
@@ -78,13 +87,15 @@ PostgreSQL. Каталог `qa/` в git не входит и у проверяю
 
 ## Нагрузка
 
-Пробная нагрузка `shop-api` — тоже в Docker:
+Нагрузка — тоже в Docker, лесенкой 10 → 50 → 150 → 1000 одновременных пользователей по 30 с (D-0042):
 
 ```bash
-docker compose --profile load run --rm --build load --concurrency 10 --duration 20
+tests/acceptance/run.sh load                            # с замером CPU контейнеров и хоста
+tests/acceptance/run.sh load --levels 10 --duration 20  # короткая ступень
 ```
 
-Параметры, формат отчёта, пробный прогон и вывод о потолке хоста — [`docs/acceptance.md`](acceptance.md#нагрузка).
+Профиль, гейт, формат отчёта и замеры — [`docs/acceptance.md`](acceptance.md#нагрузка); итог коротко —
+[limitations.md](limitations.md#нагрузка).
 
 ## Для разработки — проверяющему не нужно
 

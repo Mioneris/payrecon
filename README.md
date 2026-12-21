@@ -75,12 +75,16 @@ PUBLISH_FRONTEND_PORT=28080
 
 ### Проверки
 
-Приёмочный набор — чёрный ящик в своём контейнере, ходит в запущенный стенд по HTTP:
+Приёмочный набор — чёрный ящик в своём контейнере, ходит в стенд по HTTP. Одна команда (Docker с compose и POSIX
+`sh`) поднимает стенд, гоняет весь набор и затем настоящий рестарт магазина во время доставки вебхука:
 
 ```bash
-docker compose --profile acceptance run --rm --build acceptance   # код возврата — итог
-docker compose --profile load run --rm --build load               # нагрузка на API магазина; код возврата — вердикт
+tests/acceptance/run.sh          # последняя строка — acceptance: PASS | FAIL, код возврата — итог
+tests/acceptance/run.sh load     # нагрузка лесенкой 10 → 50 → 150 → 1000 одновременных, около 4 минут
 ```
+
+Набор без рестарта на уже поднятом стенде — `docker compose --profile acceptance run --rm --build acceptance`.
+Результаты нагрузки и найденный потолок — [docs/limitations.md](docs/limitations.md#нагрузка).
 
 **Одна проверка, которой стоит доверять,** — две параллельные оплаты по 80.00 при балансе 100.00 в настоящий
 PostgreSQL: какой тест, что он ловит и чем это подтверждено — [docs/testing.md](docs/testing.md#одна-проверка).
