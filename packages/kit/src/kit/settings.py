@@ -52,6 +52,10 @@ class PostgresSettings(BaseSettings):
     password: SecretStr
     pool_size: int = Field(default=10, ge=1)
     max_overflow: int = Field(default=10, ge=0)
+    # How long a unit of work waits for a free connection of the pool; past it an HTTP request gets 503 overloaded
+    # (kit.http.errors). Below HTTP_READ_TIMEOUT_S, so a read gets that answer, not 504; above lock_timeout_ms, so a
+    # connection held by a statement waiting for a lock is not enough to refuse.
+    pool_timeout_s: float = Field(default=5.0, gt=0)
     statement_timeout_ms: int = Field(default=15_000, ge=1)
     # How long a statement waits for rows another transaction holds; past it the unit of work gives up as busy
     # (503 + Retry-After) instead of queueing behind a hot row. A service sets it lower where an answer has a
@@ -128,6 +132,9 @@ class HttpSettings(BaseSettings):
     # Requests one worker serves at once; past it a request is refused at once with 503 instead of queueing. Equal to
     # the Redis pool (REDIS_MAX_CONNECTIONS): the refusal comes before a starved pool turns requests into 500s.
     max_in_flight: int = Field(default=100, ge=1)
+    # Processes of the API role (uvicorn workers on one socket). Each has its own max_in_flight and its own database
+    # pool, so the role holds up to workers x (pool_size + max_overflow) connections.
+    workers: int = Field(default=1, ge=1)
     # A GET or HEAD that has not started its answer by then gets 504; a write is never cut off.
     read_timeout_s: float = Field(default=10.0, gt=0)
     # Idle keep-alive kept above the ingress upstream keep-alive (60 s by default): otherwise the proxy reuses a

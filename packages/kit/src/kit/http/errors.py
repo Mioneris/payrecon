@@ -5,6 +5,7 @@ for people. Domain/application errors get their status by category, found along 
 mapped automatically. Framework errors (unknown route, wrong method, invalid input) are normalized to the same body.
 """
 
+import logging
 import re
 from collections.abc import Mapping
 from functools import cache
@@ -15,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import iter_route_contexts
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import compile_path
 
@@ -29,6 +31,7 @@ from kit.errors import (
     UnavailableError,
     ValidationFailedError,
 )
+from kit.logging import current_request_id
 
 STATUS_BY_CATEGORY: Final[Mapping[type[AppError], int]] = {
     NotFoundError: 404,
@@ -42,6 +45,10 @@ STATUS_BY_CATEGORY: Final[Mapping[type[AppError], int]] = {
     AppError: 400,
 }
 PAYLOAD_TOO_LARGE_CODE: Final = "payload_too_large"
+OVERLOADED_CODE: Final = "overloaded"
+OVERLOADED_RETRY_AFTER_S: Final = 1
+
+logger = logging.getLogger(__name__)
 
 
 class ErrorBody(BaseModel):
@@ -79,6 +86,27 @@ def error_response(
 
 def body_too_large_response(max_bytes: int) -> JSONResponse:
     return error_response(413, PAYLOAD_TOO_LARGE_CODE, "Тело запроса слишком большое", {"max_bytes": max_bytes})
+
+
+def overloaded_response(request_id: str | None) -> JSONResponse:
+    """503 ``overloaded``: the server has no capacity for the request now, the client repeats it after a second."""
+    return error_response(
+        503,
+        OVERLOADED_CODE,
+        "Сервер перегружен, повторите запрос через секунду",
+        {"request_id": request_id},
+        {"Retry-After": str(OVERLOADED_RETRY_AFTER_S)},
+    )
+
+
+async def _pool_exhausted(_: Request, exc: Exception) -> JSONResponse:
+    # Every connection of this process's database pool stayed busy past POSTGRES_POOL_TIMEOUT_S: the same answer as a
+    # refusal at the door (OverloadMiddleware), not a 500. The statement that waited never ran; an earlier committed
+    # step of the request stands, and a write is repeated under its idempotency key. Logged, unlike the refusal at the
+    # door: the line tells an undersized pool from a full process.
+    assert isinstance(exc, PoolTimeoutError)  # noqa: S101 - registered for PoolTimeoutError only
+    logger.warning("database pool exhausted", extra={"error_code": OVERLOADED_CODE})
+    return overloaded_response(current_request_id())
 
 
 async def _body_too_large(_: Request, exc: Exception) -> JSONResponse:
@@ -171,6 +199,7 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_error)
     # Starlette looks a handler up along the MRO, so this one wins over the HTTPException handler above.
     app.add_exception_handler(RequestBodyTooLargeError, _body_too_large)
+    app.add_exception_handler(PoolTimeoutError, _pool_exhausted)
 
 
 def error_responses(*errors: type[AppError]) -> dict[int | str, dict[str, Any]]:

@@ -38,7 +38,7 @@ def _common(settings: Settings, role: str) -> list[Provider]:
 
 def http_container(settings: Settings, api: ApiSettings) -> AsyncContainer:
     # The kit's AuthProvider is not used: it verifies with configured public keys against Redis, while the shop
-    # signs its own tokens with a key made in memory and revokes nothing (D-0013).
+    # signs its own tokens with the key from its environment and revokes nothing (D-0013, D-0043).
     return make_async_container(
         *_common(settings, "api"),
         DemoAuthProvider(api.demo_auth),

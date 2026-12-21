@@ -1,7 +1,7 @@
 # API: пополнение баланса покупателя через платёжного оператора paymock
 
 **Ручки:** `POST /api/shop/v1/top-ups` — создать пополнение · `GET /api/shop/v1/top-ups` — список своих · `GET /api/shop/v1/top-ups/{top_up_id}` — статус своего · `POST /api/shop/v1/webhooks/operator` — служебная, фронт её не вызывает · **Кто:** покупатель, SPA магазина (`web`) · **Auth:** `Authorization: Bearer <access_token>` покупателя, как у прочих ручек shop; у вебхука Bearer нет
-**Swagger:** `/api/shop/docs` (shop), `/api/paymock/docs` (подтверждение платежа) · **Связано:** `docs/frontend.md` § «Пополнение до 5.3», `docs/web/web-shop-lists-offset-pagination.md`
+**Swagger:** `/api/shop/docs` (shop), `/api/paymock/docs` (подтверждение платежа) · **Связано:** `docs/frontend.md` § «Пополнение», `docs/web/web-shop-lists-offset-pagination.md`
 
 ## Флоу
 1. `POST /top-ups` с новым `Idempotency-Key` (например UUID, один на попытку пользователя) и суммой. Из ответа взять `id`, `payment_id`, `client_secret`.
@@ -131,4 +131,4 @@ Query: `limit` — integer 1..100, по умолчанию 20; `offset` — inte
 - Ключ идемпотентности действует в пределах покупателя; другой покупатель с тем же ключом получит своё пополнение.
 - Код `409 idempotency_key_reused` на повтор ключа с другим телом — конвенция проекта (так же у paymock и уже во фронте, `frontend/src/api/errors.ts`). IETF draft-ietf-httpapi-idempotency-key-header-09 § 2.7 советует `422`; расхождение известно и принято.
 - OpenAPI shop растёт без breaking: старые ручки и поля не менялись.
-- До подфазы 5.3 фронт эти ручки использовать не обязан: страница `/top-up` работает по dev-пути платежа (D-0029, `docs/frontend.md`).
+- SPA пользуется этими ручками с 5.3: страница `/top-up` — создание, подтверждение и опрос статуса (`docs/frontend.md` § «Пополнение»).

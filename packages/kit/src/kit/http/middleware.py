@@ -9,16 +9,14 @@ from typing import Final
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from kit.http.errors import RequestBodyTooLargeError, body_too_large_response, error_response
+from kit.http.errors import RequestBodyTooLargeError, body_too_large_response, error_response, overloaded_response
 from kit.logging import current_request_id, log_context
 
 logger = logging.getLogger(__name__)
 
 REQUEST_ID_HEADER: Final = "x-request-id"
 CORRELATION_ID_HEADER: Final = "x-correlation-id"
-OVERLOADED_CODE: Final = "overloaded"
 TIMEOUT_CODE: Final = "timeout"
-OVERLOADED_RETRY_AFTER_S: Final = 1
 # Reads are safe to cut before their answer starts; a write may already be committed, so it always runs to the end.
 _DEADLINED_METHODS: Final = frozenset({"GET", "HEAD"})
 
@@ -202,14 +200,7 @@ class OverloadMiddleware:
     @staticmethod
     async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
         # No log line of its own: under overload it would be one per refused request, and the access line has the 503.
-        response = error_response(
-            503,
-            OVERLOADED_CODE,
-            "Сервер перегружен, повторите запрос через секунду",
-            {"request_id": current_request_id()},
-            {"Retry-After": str(OVERLOADED_RETRY_AFTER_S)},
-        )
-        await response(scope, receive, send)
+        await overloaded_response(current_request_id())(scope, receive, send)
 
 
 class BodyLimitMiddleware:
