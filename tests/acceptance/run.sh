@@ -97,9 +97,17 @@ load_run() {
 trap 'docker compose up -d --wait --no-deps shop-api >/dev/null 2>&1 || true' EXIT
 trap 'exit 130' INT TERM
 
+# What the load needs: both APIs and their background roles (postgres, nats and the migrations come as their
+# dependencies). The SPA and the short-TTL operator only take CPU from the measurement.
+LOAD_SERVICES="shop-api shop-worker shop-scheduler paymock-api paymock-worker paymock-scheduler"
+LOAD_IDLE="frontend paymock-api-short-ttl"
+
 if [ "${1:-}" = "load" ]; then
     shift
-    docker compose up -d --build --wait || exit 1
+    # shellcheck disable=SC2086 # the lists are words on purpose
+    docker compose up -d --build --wait $LOAD_SERVICES || exit 1
+    # shellcheck disable=SC2086
+    docker compose --profile acceptance stop $LOAD_IDLE >/dev/null 2>&1 || true
     if load_run "$@"; then
         echo "load: PASS"
         exit 0
