@@ -9,4 +9,5 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 WORKDIR /acceptance
-CMD ["pytest", "-q"]
+# Verbosity comes from pytest.ini (-v): the test name is the scenario in the report.
+CMD ["pytest"]
