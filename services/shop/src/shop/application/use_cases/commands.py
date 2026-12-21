@@ -34,9 +34,8 @@ from shop.application.ports import (
     TopUpRepository,
     WebhookJournal,
     WebhookJournalEntry,
-    WebhookOutcome,
 )
-from shop.application.views import LoginView, OrderView, TopUpCreatedView, TopUpView, WebhookAckView
+from shop.application.views import LoginView, OrderView, TopUpCreatedView, TopUpView, WebhookAckView, WebhookOutcome
 from shop.domain.account import Account
 from shop.domain.errors import (
     AccountNotFoundError,
@@ -167,14 +166,14 @@ class CreateTopUp:
         self._ids = ids
         self._clock = clock
 
-    async def __call__(self, *, amount: Money, idempotency_key: str) -> TopUpCreatedView:
+    async def __call__(self, *, amount: Decimal, idempotency_key: str) -> TopUpCreatedView:
         actor = await self._principal.get()
         # The limits are checked before any write: a refused sum leaves no row and makes no payment.
         candidate = TopUp.create(
             id=self._ids.new_id(),
             customer_id=actor.user_id,
             idempotency_key=idempotency_key,
-            amount=amount,
+            amount=Money(amount),
             now=self._clock.now(),
         )
         top_up, replayed = await self._make(candidate)

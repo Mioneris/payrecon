@@ -4,6 +4,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Self
 
 from shop.domain.ledger import LedgerEntry, LedgerEntryKind
@@ -135,8 +136,17 @@ class TopUpCreatedView:
     replayed: bool
 
 
+class WebhookOutcome(StrEnum):
+    """What one request of the operator's webhook came to; every outcome but a bad signature answers 200."""
+
+    APPLIED = "applied"
+    DUPLICATE = "duplicate"
+    LATE = "late"
+    REJECTED = "rejected"
+
+
 @dataclass(frozen=True, slots=True)
 class WebhookAckView:
     """What the receiver answers the operator: the outcome, never details of the shop."""
 
-    outcome: str
+    outcome: WebhookOutcome

@@ -17,6 +17,7 @@ from shop.application.views import (
     OrderView,
     ProductView,
     TopUpView,
+    WebhookOutcome,
 )
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
@@ -143,15 +144,6 @@ class TopUpQueries(Protocol):
         ...
 
     async def count(self, customer_id: uuid.UUID) -> int: ...
-
-
-class WebhookOutcome(StrEnum):
-    """What one request of the operator's webhook came to; every outcome but a bad signature answers 200."""
-
-    APPLIED = "applied"
-    DUPLICATE = "duplicate"
-    LATE = "late"
-    REJECTED = "rejected"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

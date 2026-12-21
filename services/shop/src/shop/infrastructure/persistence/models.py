@@ -18,7 +18,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from kit.db.base import VersionMixin
 from kit.db.enums import enum_column
 from kit.messaging.inbox import inbox_table
-from shop.application.ports import WebhookOutcome
+from shop.application.views import WebhookOutcome
 from shop.domain.ledger import LedgerEntryKind
 from shop.domain.money import CURRENCY
 from shop.domain.order import OrderStatus
