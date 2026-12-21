@@ -1,11 +1,20 @@
 """Domain <-> ORM rows. The only place that knows both shapes."""
 
+from shop.application.ports import WebhookJournalEntry
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
 from shop.domain.money import Money
 from shop.domain.order import Order
 from shop.domain.product import Product
-from shop.infrastructure.persistence.models import AccountModel, LedgerEntryModel, OrderModel, ProductModel
+from shop.domain.top_up import TopUp
+from shop.infrastructure.persistence.models import (
+    AccountModel,
+    LedgerEntryModel,
+    OrderModel,
+    ProductModel,
+    TopUpModel,
+    WebhookEventModel,
+)
 
 
 def product_to_domain(model: ProductModel) -> Product:
@@ -78,4 +87,56 @@ def ledger_entry_to_domain(model: LedgerEntryModel) -> LedgerEntry:
         order_id=model.order_id,
         top_up_id=model.top_up_id,
         created_at=model.created_at,
+    )
+
+
+def top_up_to_domain(model: TopUpModel) -> TopUp:
+    return TopUp(
+        id=model.id,
+        customer_id=model.customer_id,
+        idempotency_key=model.idempotency_key,
+        amount=Money(model.amount),
+        status=model.status,
+        operator_payment_id=model.operator_payment_id,
+        credited_via=model.credited_via,
+        credited_at=model.credited_at,
+        created_at=model.created_at,
+        updated_at=model.updated_at,
+    )
+
+
+def top_up_row(top_up: TopUp) -> dict[str, object]:
+    """Column values of a new top-up: ``add_if_absent`` inserts them with ``ON CONFLICT``, not through the session."""
+    return {
+        "id": top_up.id,
+        "customer_id": top_up.customer_id,
+        "idempotency_key": top_up.idempotency_key,
+        "amount": top_up.amount.amount,
+        "status": top_up.status,
+        "operator_payment_id": top_up.operator_payment_id,
+        "credited_via": top_up.credited_via,
+        "credited_at": top_up.credited_at,
+        "created_at": top_up.created_at,
+        "updated_at": top_up.updated_at,
+    }
+
+
+def update_top_up_model(top_up: TopUp, model: TopUpModel) -> None:
+    # The owner, the key and the sum are fixed when the top-up is made; everything else moves with its status.
+    model.status = top_up.status
+    model.operator_payment_id = top_up.operator_payment_id
+    model.credited_via = top_up.credited_via
+    model.credited_at = top_up.credited_at
+    model.updated_at = top_up.updated_at
+
+
+def webhook_event_to_model(entry: WebhookJournalEntry) -> WebhookEventModel:
+    return WebhookEventModel(
+        id=entry.id,
+        event_id=entry.event_id,
+        payment_id=entry.payment_id,
+        type=entry.type,
+        signature_ok=entry.signature_ok,
+        outcome=entry.outcome,
+        received_at=entry.received_at,
     )
