@@ -2,7 +2,7 @@
 
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Protocol
@@ -16,6 +16,8 @@ from shop.application.views import (
     LedgerEntryView,
     OrderView,
     ProductView,
+    ReconciliationItemView,
+    ReconciliationRunView,
     TopUpView,
     WebhookOutcome,
 )
@@ -24,6 +26,7 @@ from shop.domain.ledger import LedgerEntry
 from shop.domain.money import Money
 from shop.domain.order import Order
 from shop.domain.product import Product
+from shop.domain.reconciliation import ReconciliationAction, ReconciliationRun
 from shop.domain.top_up import TopUp
 
 
@@ -165,6 +168,88 @@ class WebhookJournal(Protocol):
     async def add(self, entry: WebhookJournalEntry) -> None: ...
 
 
+class ReconciliationRunRepository(Protocol):
+    """Write side of runs. ``save`` takes only a run this repository loaded or added.
+
+    Lock order everywhere: the cursor first, then a run.
+    """
+
+    async def add(self, run: ReconciliationRun) -> None: ...
+
+    async def get(self, run_id: uuid.UUID, *, for_update: bool = False) -> ReconciliationRun | None: ...
+
+    async def get_running(self, *, for_update: bool = False) -> ReconciliationRun | None:
+        """The one live run, if any; ``for_update`` locks its row until the unit of work ends."""
+        ...
+
+    async def save(self, run: ReconciliationRun) -> None: ...
+
+
+class ReconciliationCursor(Protocol):
+    """The position in the operator's feed the next run reads from (D-0017): one per shop."""
+
+    async def lock(self) -> int:
+        """The position, its row locked until the unit of work ends; a shop that never ran stands at 0."""
+        ...
+
+    async def move(self, position: int, *, now: datetime) -> None:
+        """Set the position; only after ``lock`` in the same unit of work."""
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReconciliationItemEntry:
+    """What a run did with one event; ``top_up_id`` is empty when the event names no top-up of the shop."""
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    event_id: uuid.UUID
+    event_type: str
+    operator_payment_id: uuid.UUID
+    top_up_id: uuid.UUID | None
+    amount: Decimal
+    action: ReconciliationAction
+    created_at: datetime
+
+
+class ReconciliationItems(Protocol):
+    """Append-only: a row per event a run settled, on the unit of work of that event."""
+
+    async def add(self, item: ReconciliationItemEntry) -> None: ...
+
+
+class ReconciliationQueries(Protocol):
+    """Read side of the panel: every run of the shop, newest first; a run's items in the order they were written."""
+
+    async def list_runs(self, page: OffsetPageRequest) -> list[ReconciliationRunView]: ...
+
+    async def count_runs(self) -> int: ...
+
+    async def get_run(self, run_id: uuid.UUID) -> ReconciliationRunView | None: ...
+
+    async def list_items(
+        self, run_id: uuid.UUID, action: ReconciliationAction | None, page: OffsetPageRequest
+    ) -> list[ReconciliationItemView]: ...
+
+    async def count_items(self, run_id: uuid.UUID, action: ReconciliationAction | None) -> int: ...
+
+
+class PanelAccess(Protocol):
+    """Whether the caller is the shop's panel (D-0033): its key, not a customer's token."""
+
+    async def check(self) -> None:
+        """Nothing when it is; ``PanelKeyMissingError`` or ``PanelKeyInvalidError`` otherwise."""
+        ...
+
+
+class InboxMarks(Protocol):
+    """Technical marks of applied events: kept for the retention, then deleted (D-0030)."""
+
+    async def purge(self, *, older_than: timedelta, batch: int) -> int:
+        """Delete up to ``batch`` marks older than ``older_than``; the count deleted."""
+        ...
+
+
 class PaymentOutcome(StrEnum):
     """How the operator's payment ended, as an event reports it."""
 
@@ -199,6 +284,22 @@ class OperatorEvent:
     currency: str
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedEvent:
+    """An event of the operator's feed and the moment the operator wrote it."""
+
+    event: OperatorEvent
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class FeedPage:
+    """A stretch of the operator's feed in its order (D-0017); ``total`` is the length of the whole feed now."""
+
+    items: list[FeedEvent]
+    total: int
+
+
 class OperatorRejectedError(Exception):
     """The operator refused the request itself (a 4xx other than 429): repeating it will not help.
 
@@ -213,8 +314,8 @@ class OperatorRejectedError(Exception):
 class PaymentOperator(Protocol):
     """The payment operator, in the shape of payment intents and events (D-0009).
 
-    ``create_payment`` and ``get_payment`` raise ``OperatorUnavailableError`` when the operator cannot answer now and
-    ``OperatorRejectedError`` when it refuses.
+    ``create_payment``, ``get_payment`` and ``list_events`` raise ``OperatorUnavailableError`` when the operator cannot
+    answer now and ``OperatorRejectedError`` when it refuses.
     """
 
     async def create_payment(self, *, idempotency_key: str, merchant_reference: str, amount: Money) -> OperatorPayment:
@@ -222,6 +323,10 @@ class PaymentOperator(Protocol):
         ...
 
     async def get_payment(self, payment_id: uuid.UUID) -> OperatorPayment: ...
+
+    async def list_events(self, *, offset: int, limit: int) -> FeedPage:
+        """Up to ``limit`` events of the feed from position ``offset``; a type the shop does not know has no outcome."""
+        ...
 
     def parse_event(self, body: bytes, signature: str | None) -> OperatorEvent | None:
         """The event of a signed request body; ``None`` — signed, but not an event.

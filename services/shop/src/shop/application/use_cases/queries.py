@@ -13,11 +13,28 @@ from shop.application.ports import (
     CustomerQueries,
     LedgerQueries,
     OrderQueries,
+    PanelAccess,
     ProductQueries,
+    ReconciliationQueries,
     TopUpQueries,
 )
-from shop.application.views import AccountView, CustomerView, LedgerEntryView, OrderView, ProductView, TopUpView
-from shop.domain.errors import AccountNotFoundError, OrderNotFoundError, TopUpNotFoundError
+from shop.application.views import (
+    AccountView,
+    CustomerView,
+    LedgerEntryView,
+    OrderView,
+    ProductView,
+    ReconciliationItemView,
+    ReconciliationRunView,
+    TopUpView,
+)
+from shop.domain.errors import (
+    AccountNotFoundError,
+    OrderNotFoundError,
+    ReconciliationRunNotFoundError,
+    TopUpNotFoundError,
+)
+from shop.domain.reconciliation import ReconciliationAction
 
 
 class ListDemoCustomers:
@@ -121,4 +138,47 @@ class ListTopUps:
         actor = await self._principal.get()
         return offset_page(
             await self._queries.list(actor.user_id, page), await self._queries.count(actor.user_id), page
+        )
+
+
+class ListReconciliationRuns:
+    """The panel: every run of the reconciliation, newest first."""
+
+    def __init__(self, access: PanelAccess, queries: ReconciliationQueries) -> None:
+        self._access = access
+        self._queries = queries
+
+    async def __call__(self, page: OffsetPageRequest) -> OffsetPage[ReconciliationRunView]:
+        await self._access.check()
+        return offset_page(await self._queries.list_runs(page), await self._queries.count_runs(), page)
+
+
+class GetReconciliationRun:
+    def __init__(self, access: PanelAccess, queries: ReconciliationQueries) -> None:
+        self._access = access
+        self._queries = queries
+
+    async def __call__(self, run_id: uuid.UUID) -> ReconciliationRunView:
+        await self._access.check()
+        view = await self._queries.get_run(run_id)
+        if view is None:
+            raise ReconciliationRunNotFoundError(extra={"run_id": str(run_id)})
+        return view
+
+
+class ListReconciliationItems:
+    """The panel: what a run did with each event it read, optionally of one action, in the order it did it."""
+
+    def __init__(self, access: PanelAccess, queries: ReconciliationQueries) -> None:
+        self._access = access
+        self._queries = queries
+
+    async def __call__(
+        self, run_id: uuid.UUID, action: ReconciliationAction | None, page: OffsetPageRequest
+    ) -> OffsetPage[ReconciliationItemView]:
+        await self._access.check()
+        if await self._queries.get_run(run_id) is None:
+            raise ReconciliationRunNotFoundError(extra={"run_id": str(run_id)})
+        return offset_page(
+            await self._queries.list_items(run_id, action, page), await self._queries.count_items(run_id, action), page
         )

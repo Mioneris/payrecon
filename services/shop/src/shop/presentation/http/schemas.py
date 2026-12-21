@@ -20,12 +20,20 @@ from shop.application.views import (
     LoginView,
     OrderView,
     ProductView,
+    ReconciliationItemView,
+    ReconciliationRunView,
     TopUpCreatedView,
     TopUpView,
     WebhookOutcome,
 )
 from shop.domain.ledger import LedgerEntryKind
 from shop.domain.order import OrderStatus
+from shop.domain.reconciliation import (
+    ReconciliationAction,
+    ReconciliationFailure,
+    ReconciliationStatus,
+    ReconciliationTrigger,
+)
 from shop.domain.top_up import CreditedVia, TopUpStatus
 
 # A non-negative decimal with up to 16 digits before the point and two after: what numeric(18, 2) holds. The domain
@@ -251,6 +259,96 @@ class TopUpPageOut(BaseModel):
     def of(cls, page: OffsetPage[TopUpView]) -> Self:
         return cls(
             items=[TopUpOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
+
+
+class ReconciliationRunOut(BaseModel):
+    """A run of the reconciliation: ``cursor_to`` is set by a succeeded run, ``failure`` by a failed one."""
+
+    id: uuid.UUID
+    trigger: ReconciliationTrigger
+    status: ReconciliationStatus
+    failure: ReconciliationFailure | None
+    cursor_from: int
+    cursor_to: int | None
+    fetched: int
+    recovered: int
+    started_at: datetime
+    finished_at: datetime | None
+
+    @classmethod
+    def of(cls, view: ReconciliationRunView) -> Self:
+        return cls(
+            id=view.id,
+            trigger=view.trigger,
+            status=view.status,
+            failure=view.failure,
+            cursor_from=view.cursor_from,
+            cursor_to=view.cursor_to,
+            fetched=view.fetched,
+            recovered=view.recovered,
+            started_at=view.started_at,
+            finished_at=view.finished_at,
+        )
+
+
+class ReconciliationRunPageOut(BaseModel):
+    items: list[ReconciliationRunOut]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def of(cls, page: OffsetPage[ReconciliationRunView]) -> Self:
+        return cls(
+            items=[ReconciliationRunOut.of(view) for view in page.items],
+            total=page.total,
+            limit=page.limit,
+            offset=page.offset,
+        )
+
+
+class ReconciliationItemOut(BaseModel):
+    """What a run did with one event; ``top_up_id`` is null for an unknown payment, ``amount`` is the event's sum."""
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    event_id: uuid.UUID
+    event_type: str
+    operator_payment_id: uuid.UUID
+    top_up_id: uuid.UUID | None
+    amount: Decimal
+    action: ReconciliationAction
+    created_at: datetime
+
+    @classmethod
+    def of(cls, view: ReconciliationItemView) -> Self:
+        return cls(
+            id=view.id,
+            run_id=view.run_id,
+            event_id=view.event_id,
+            event_type=view.event_type,
+            operator_payment_id=view.operator_payment_id,
+            top_up_id=view.top_up_id,
+            amount=view.amount,
+            action=view.action,
+            created_at=view.created_at,
+        )
+
+
+class ReconciliationItemPageOut(BaseModel):
+    items: list[ReconciliationItemOut]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def of(cls, page: OffsetPage[ReconciliationItemView]) -> Self:
+        return cls(
+            items=[ReconciliationItemOut.of(view) for view in page.items],
+            total=page.total,
+            limit=page.limit,
+            offset=page.offset,
         )
 
 

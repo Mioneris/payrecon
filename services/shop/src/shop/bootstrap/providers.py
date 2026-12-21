@@ -12,6 +12,7 @@ from dishka import (
     Scope,
     provide,  # pyright: ignore[reportUnknownVariableType] - dishka overloads leave classmethod generics unknown
 )
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from kit.auth.authenticator import Authenticator
 from kit.auth.revocation import NoRevocations, RevocationList
@@ -23,13 +24,19 @@ from shop.application.ports import (
     AccountQueries,
     AccountRepository,
     CustomerQueries,
+    InboxMarks,
     LedgerQueries,
     LedgerRepository,
     OrderQueries,
     OrderRepository,
+    PanelAccess,
     PaymentOperator,
     ProductQueries,
     ProductRepository,
+    ReconciliationCursor,
+    ReconciliationItems,
+    ReconciliationQueries,
+    ReconciliationRunRepository,
     TopUpQueries,
     TopUpRepository,
     WebhookJournal,
@@ -45,14 +52,31 @@ from shop.application.use_cases.commands import (
 from shop.application.use_cases.queries import (
     GetAccount,
     GetOrder,
+    GetReconciliationRun,
     GetTopUp,
     ListDemoCustomers,
     ListLedgerEntries,
     ListOrders,
     ListProducts,
+    ListReconciliationItems,
+    ListReconciliationRuns,
     ListTopUps,
 )
-from shop.bootstrap.settings import DemoAuthSettings, OperatorSettings
+from shop.application.use_cases.reconciliation import (
+    PurgeInboxMarks,
+    ReconcilePayments,
+    ReconciliationPolicy,
+    StartReconciliation,
+)
+from shop.bootstrap.settings import (
+    DemoAuthSettings,
+    InboxSettings,
+    OperatorSettings,
+    OperatorWebhookSettings,
+    PanelSettings,
+    ReconciliationSettings,
+)
+from shop.infrastructure.inbox import SqlInboxMarks
 from shop.infrastructure.operator import PaymockOperator
 from shop.infrastructure.queries import (
     SqlAccountQueries,
@@ -60,6 +84,7 @@ from shop.infrastructure.queries import (
     SqlLedgerQueries,
     SqlOrderQueries,
     SqlProductQueries,
+    SqlReconciliationQueries,
     SqlTopUpQueries,
 )
 from shop.infrastructure.repositories import (
@@ -67,10 +92,14 @@ from shop.infrastructure.repositories import (
     SqlLedgerRepository,
     SqlOrderRepository,
     SqlProductRepository,
+    SqlReconciliationCursor,
+    SqlReconciliationItems,
+    SqlReconciliationRunRepository,
     SqlTopUpRepository,
     SqlWebhookJournal,
 )
 from shop.infrastructure.tokens import KitAccessTokens
+from shop.presentation.http.panel import BearerPanelKey, PanelCredentials
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,14 +148,18 @@ class DemoAuthProvider(Provider):
 
 
 class OperatorProvider(Provider):
-    """The payment operator: one HTTP client for the life of the process, closed with the container."""
+    """The payment operator: one HTTP client for the life of the process, closed with the container.
+
+    ``webhook`` is the secret of the operator's webhook, given only to the role that receives it.
+    """
 
     scope = Scope.APP
 
-    def __init__(self, settings: OperatorSettings, service: str) -> None:
+    def __init__(self, settings: OperatorSettings, service: str, webhook: OperatorWebhookSettings | None) -> None:
         super().__init__()
         self._settings = settings
         self._service = service
+        self._webhook = webhook
 
     @provide
     async def http_client(self) -> AsyncIterator[httpx2.AsyncClient]:
@@ -146,7 +179,7 @@ class OperatorProvider(Provider):
             client=client,
             base_url=str(self._settings.api_url),
             api_key=self._settings.api_key.get_secret_value(),
-            webhook_secret=self._settings.webhook_secret.get_secret_value(),
+            webhook_secret=self._webhook.webhook_secret.get_secret_value() if self._webhook is not None else None,
             clock=clock,
         )
 
@@ -166,12 +199,51 @@ class PersistenceProvider(Provider):
     top_ups = provide(SqlTopUpRepository, provides=TopUpRepository)
     top_up_queries = provide(SqlTopUpQueries, provides=TopUpQueries)
     webhook_journal = provide(SqlWebhookJournal, provides=WebhookJournal)
+    reconciliation_runs = provide(SqlReconciliationRunRepository, provides=ReconciliationRunRepository)
+    reconciliation_cursor = provide(SqlReconciliationCursor, provides=ReconciliationCursor)
+    reconciliation_items = provide(SqlReconciliationItems, provides=ReconciliationItems)
+    reconciliation_queries = provide(SqlReconciliationQueries, provides=ReconciliationQueries)
+
+
+class SettlementProvider(Provider):
+    """The settlement of the operator's reports and the reconciliation, shared by the roles.
+
+    The API (the webhook, the panel's button) and the worker (the schedule) run the same steps (I4, D-0004).
+    """
+
+    scope = Scope.REQUEST
+
+    def __init__(self, settings: ReconciliationSettings) -> None:
+        super().__init__()
+        self._settings = settings
+
+    @provide(scope=Scope.APP)
+    def policy(self) -> ReconciliationPolicy:
+        return self._settings.policy()
+
+    settle_top_up = provide(SettleTopUp)
+    reconcile_payments = provide(ReconcilePayments)
+
+
+class HttpPanelProvider(Provider):
+    """The shop's panel: its key in the request against the one configured (D-0033)."""
+
+    def __init__(self, settings: PanelSettings) -> None:
+        super().__init__()
+        self._settings = settings
+
+    @provide(scope=Scope.APP)
+    def credentials(self) -> PanelCredentials:
+        return PanelCredentials.of(self._settings.key.get_secret_value())
+
+    access = provide(BearerPanelKey, scope=Scope.REQUEST, provides=PanelAccess)
 
 
 class HttpUseCasesProvider(Provider):
-    """Use cases of HTTP entries: those of a customer read the actor from ``CurrentPrincipal``.
+    """Use cases of HTTP entries.
 
-    ``SettleTopUp`` is a step of the operator's webhook, not an entry: it runs in the webhook's unit of work.
+    Those of a customer read the actor from ``CurrentPrincipal``, those of the panel check ``PanelAccess``.
+    ``SettleTopUp`` and ``ReconcilePayments`` are steps, not entries (``SettlementProvider``).
     """
 
     scope = Scope.REQUEST
@@ -188,5 +260,28 @@ class HttpUseCasesProvider(Provider):
     create_top_up = provide(CreateTopUp)
     get_top_up = provide(GetTopUp)
     list_top_ups = provide(ListTopUps)
-    settle_top_up = provide(SettleTopUp)
     receive_operator_webhook = provide(ReceiveOperatorWebhook)
+    start_reconciliation = provide(StartReconciliation)
+    list_reconciliation_runs = provide(ListReconciliationRuns)
+    get_reconciliation_run = provide(GetReconciliationRun)
+    list_reconciliation_items = provide(ListReconciliationItems)
+
+
+class WorkerProvider(Provider):
+    """The worker's actions: the scheduled reconciliation runs through ``SettlementProvider``; the purge is here."""
+
+    scope = Scope.REQUEST
+
+    def __init__(self, inbox: InboxSettings) -> None:
+        super().__init__()
+        self._inbox = inbox
+
+    @provide(scope=Scope.APP)
+    def inbox_marks(self, sessions: async_sessionmaker[AsyncSession]) -> InboxMarks:
+        return SqlInboxMarks(sessions)
+
+    @provide
+    def purge_inbox_marks(self, marks: InboxMarks) -> PurgeInboxMarks:
+        return PurgeInboxMarks(
+            marks, retention=timedelta(days=self._inbox.retention_days), batch=self._inbox.purge_batch
+        )

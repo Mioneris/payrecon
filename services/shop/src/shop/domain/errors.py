@@ -5,6 +5,7 @@ from kit.errors import (
     ConflictError,
     NotFoundError,
     RuleViolationError,
+    UnauthenticatedError,
     UnavailableError,
     ValidationFailedError,
 )
@@ -79,6 +80,16 @@ class TopUpAmountOutOfRangeError(RuleViolationError):
     default_message = "Сумма пополнения вне допустимых пределов"
 
 
+class TopUpCreditInvalidError(ValidationFailedError):
+    """A credit whose run does not match its channel: a recovered credit names its run, a webhook's names none.
+
+    A defect of the caller, refused before the top-up moves.
+    """
+
+    code = "top_up_credit_invalid"
+    default_message = "Зачисление сверкой должно ссылаться на запуск сверки, зачисление вебхуком — нет"
+
+
 class IdempotencyKeyReusedError(ConflictError):
     """The key already made a top-up of another sum; ``extra["idempotency_key"]`` names it."""
 
@@ -106,3 +117,27 @@ class WebhookSignatureInvalidError(AppError):
 
     code = "webhook_signature_invalid"
     default_message = "Подпись вебхука недействительна"
+
+
+class ReconciliationInProgressError(ConflictError):
+    """Another run of the reconciliation is live; ``extra["run_id"]`` names it."""
+
+    code = "reconciliation_in_progress"
+    default_message = "Сверка уже выполняется"
+
+
+class ReconciliationRunNotFoundError(NotFoundError):
+    code = "reconciliation_run_not_found"
+    default_message = "Запуск сверки не найден"
+
+
+class PanelKeyMissingError(UnauthenticatedError):
+    code = "api_key_missing"
+    default_message = "Не передан ключ панели магазина"
+
+
+class PanelKeyInvalidError(UnauthenticatedError):
+    """A wrong key, another scheme than ``Bearer`` or a customer's token: the panel takes its key only."""
+
+    code = "api_key_invalid"
+    default_message = "Неверный ключ панели магазина"

@@ -6,13 +6,17 @@ from enum import StrEnum
 import uvicorn
 
 from kit.logging import configure_logging
+from kit.messaging.process import run_until_signal
+from shop.bootstrap import processes
 from shop.bootstrap.container import SERVICE
 from shop.bootstrap.http import create_app
-from shop.bootstrap.settings import load_api_settings, load_settings
+from shop.bootstrap.settings import load_api_settings, load_scheduler_settings, load_settings, load_worker_settings
 
 
 class Role(StrEnum):
     API = "api"
+    WORKER = "worker"
+    SCHEDULER = "scheduler"
 
 
 def main(argv: list[str]) -> None:
@@ -30,6 +34,10 @@ def main(argv: list[str]) -> None:
                 log_config=None,
                 access_log=False,
             )
+        case Role.WORKER:
+            run_until_signal(processes.worker(settings, load_worker_settings()))
+        case Role.SCHEDULER:
+            run_until_signal(processes.scheduler(load_scheduler_settings()))
 
 
 if __name__ == "__main__":

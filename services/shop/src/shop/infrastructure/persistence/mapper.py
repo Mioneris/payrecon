@@ -1,17 +1,21 @@
 """Domain <-> ORM rows. The only place that knows both shapes."""
 
-from shop.application.ports import WebhookJournalEntry
+from shop.application.ports import ReconciliationItemEntry, WebhookJournalEntry
+from shop.application.views import ReconciliationItemView
 from shop.domain.account import Account
 from shop.domain.ledger import LedgerEntry
 from shop.domain.money import Money
 from shop.domain.order import Order
 from shop.domain.product import Product
+from shop.domain.reconciliation import ReconciliationRun
 from shop.domain.top_up import TopUp
 from shop.infrastructure.persistence.models import (
     AccountModel,
     LedgerEntryModel,
     OrderModel,
     ProductModel,
+    ReconciliationItemModel,
+    ReconciliationRunModel,
     TopUpModel,
     WebhookEventModel,
 )
@@ -100,6 +104,7 @@ def top_up_to_domain(model: TopUpModel) -> TopUp:
         operator_payment_id=model.operator_payment_id,
         credited_via=model.credited_via,
         credited_at=model.credited_at,
+        recovered_by_run_id=model.recovered_by_run_id,
         created_at=model.created_at,
         updated_at=model.updated_at,
     )
@@ -116,6 +121,7 @@ def top_up_row(top_up: TopUp) -> dict[str, object]:
         "operator_payment_id": top_up.operator_payment_id,
         "credited_via": top_up.credited_via,
         "credited_at": top_up.credited_at,
+        "recovered_by_run_id": top_up.recovered_by_run_id,
         "created_at": top_up.created_at,
         "updated_at": top_up.updated_at,
     }
@@ -127,6 +133,7 @@ def update_top_up_model(top_up: TopUp, model: TopUpModel) -> None:
     model.operator_payment_id = top_up.operator_payment_id
     model.credited_via = top_up.credited_via
     model.credited_at = top_up.credited_at
+    model.recovered_by_run_id = top_up.recovered_by_run_id
     model.updated_at = top_up.updated_at
 
 
@@ -139,4 +146,65 @@ def webhook_event_to_model(entry: WebhookJournalEntry) -> WebhookEventModel:
         signature_ok=entry.signature_ok,
         outcome=entry.outcome,
         received_at=entry.received_at,
+    )
+
+
+def reconciliation_run_to_domain(model: ReconciliationRunModel) -> ReconciliationRun:
+    return ReconciliationRun(
+        id=model.id,
+        trigger=model.trigger,
+        status=model.status,
+        cursor_from=model.cursor_from,
+        cursor_to=model.cursor_to,
+        fetched=model.fetched,
+        recovered=model.recovered,
+        failure=model.failure,
+        started_at=model.started_at,
+        finished_at=model.finished_at,
+    )
+
+
+def reconciliation_run_to_model(run: ReconciliationRun) -> ReconciliationRunModel:
+    model = ReconciliationRunModel(
+        id=run.id, trigger=run.trigger, cursor_from=run.cursor_from, started_at=run.started_at
+    )
+    update_reconciliation_run_model(run, model)
+    return model
+
+
+def update_reconciliation_run_model(run: ReconciliationRun, model: ReconciliationRunModel) -> None:
+    # The trigger, the start and its cursor are fixed when the run starts; the rest moves with its end.
+    model.status = run.status
+    model.cursor_to = run.cursor_to
+    model.fetched = run.fetched
+    model.recovered = run.recovered
+    model.failure = run.failure
+    model.finished_at = run.finished_at
+
+
+def reconciliation_item_to_model(item: ReconciliationItemEntry) -> ReconciliationItemModel:
+    return ReconciliationItemModel(
+        id=item.id,
+        run_id=item.run_id,
+        event_id=item.event_id,
+        event_type=item.event_type,
+        operator_payment_id=item.operator_payment_id,
+        top_up_id=item.top_up_id,
+        amount=item.amount,
+        action=item.action,
+        created_at=item.created_at,
+    )
+
+
+def reconciliation_item_view(model: ReconciliationItemModel) -> ReconciliationItemView:
+    return ReconciliationItemView(
+        id=model.id,
+        run_id=model.run_id,
+        event_id=model.event_id,
+        event_type=model.event_type,
+        operator_payment_id=model.operator_payment_id,
+        top_up_id=model.top_up_id,
+        amount=model.amount,
+        action=model.action,
+        created_at=model.created_at,
     )

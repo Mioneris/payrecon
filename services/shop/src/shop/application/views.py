@@ -11,6 +11,13 @@ from shop.domain.ledger import LedgerEntry, LedgerEntryKind
 from shop.domain.money import CURRENCY
 from shop.domain.order import Order, OrderStatus
 from shop.domain.product import Product
+from shop.domain.reconciliation import (
+    ReconciliationAction,
+    ReconciliationFailure,
+    ReconciliationRun,
+    ReconciliationStatus,
+    ReconciliationTrigger,
+)
 from shop.domain.top_up import CreditedVia, TopUp, TopUpStatus
 
 
@@ -151,3 +158,49 @@ class WebhookAckView:
     """What the receiver answers the operator: the outcome, never details of the shop."""
 
     outcome: WebhookOutcome
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReconciliationRunView:
+    """A run of the reconciliation as the shop's panel sees it."""
+
+    id: uuid.UUID
+    trigger: ReconciliationTrigger
+    status: ReconciliationStatus
+    failure: ReconciliationFailure | None
+    cursor_from: int
+    cursor_to: int | None
+    fetched: int
+    recovered: int
+    started_at: datetime
+    finished_at: datetime | None
+
+    @classmethod
+    def of(cls, run: ReconciliationRun) -> Self:
+        return cls(
+            id=run.id,
+            trigger=run.trigger,
+            status=run.status,
+            failure=run.failure,
+            cursor_from=run.cursor_from,
+            cursor_to=run.cursor_to,
+            fetched=run.fetched,
+            recovered=run.recovered,
+            started_at=run.started_at,
+            finished_at=run.finished_at,
+        )
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class ReconciliationItemView:
+    """What a run did with one event of the operator's feed; ``top_up_id`` is empty for an unknown payment."""
+
+    id: uuid.UUID
+    run_id: uuid.UUID
+    event_id: uuid.UUID
+    event_type: str
+    operator_payment_id: uuid.UUID
+    top_up_id: uuid.UUID | None
+    amount: Decimal
+    action: ReconciliationAction
+    created_at: datetime

@@ -110,6 +110,8 @@ services:
       OPERATOR_API_URL: http://paymock-api:8000/api/paymock
       OPERATOR_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
       OPERATOR_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
+      # The shop's panel (D-0033): Bearer key of the reconciliation runs. Dev value, not a secret.
+      SHOP_PANEL_KEY: ${SHOP_PANEL_KEY:-pk_payrecon_dev_panel_key}
     ports:
       - "${PUBLISH_SHOP_PORT:-8000}:8000"
     healthcheck:
@@ -121,6 +123,39 @@ services:
       migrate-shop:
         condition: service_completed_successfully
       paymock-api:
+        condition: service_healthy
+
+  # Runs the scheduled reconciliation with paymock's feed and the purge of the inbox (4.2). Reads the feed with the
+  # merchant key; takes no webhook, so it gets no webhook secret.
+  shop-worker:
+    <<: [*shop-image, *heartbeat]
+    command: ["worker"]
+    environment:
+      <<: *postgres-env
+      NATS_HOST: nats
+      OPERATOR_API_URL: http://paymock-api:8000/api/paymock
+      OPERATOR_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
+    depends_on:
+      migrate-shop:
+        condition: service_completed_successfully
+      nats:
+        condition: service_healthy
+      paymock-api:
+        condition: service_healthy
+
+  # Kicks the reconciliation (every minute) and the purge of the inbox (every five). Exactly one replica: Taskiq elects
+  # no leader, a second one would double every kick.
+  shop-scheduler:
+    <<: [*shop-image, *heartbeat]
+    command: ["scheduler"]
+    environment:
+      # Every role reads the database and logging settings at start, the scheduler included.
+      <<: *postgres-env
+      NATS_HOST: nats
+    deploy:
+      replicas: 1
+    depends_on:
+      nats:
         condition: service_healthy
 
   paymock-api:

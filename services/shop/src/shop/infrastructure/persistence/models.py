@@ -12,7 +12,17 @@ import uuid
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, Numeric, String, UniqueConstraint
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    Index,
+    Numeric,
+    SmallInteger,
+    String,
+    UniqueConstraint,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from kit.db.base import VersionMixin
@@ -22,6 +32,12 @@ from shop.application.views import WebhookOutcome
 from shop.domain.ledger import LedgerEntryKind
 from shop.domain.money import CURRENCY
 from shop.domain.order import OrderStatus
+from shop.domain.reconciliation import (
+    ReconciliationAction,
+    ReconciliationFailure,
+    ReconciliationStatus,
+    ReconciliationTrigger,
+)
 from shop.domain.top_up import CreditedVia, TopUpStatus
 from shop.infrastructure.persistence.base import Base
 
@@ -142,6 +158,11 @@ class TopUpModel(Base):
         CheckConstraint(
             f"status <> '{TopUpStatus.PENDING}' OR operator_payment_id IS NOT NULL", name="pending_has_payment"
         ),
+        # Recovered if and only if a run is named; NULL-safe, since ``credited_via`` is empty until the credit.
+        CheckConstraint(
+            f"(credited_via IS NOT DISTINCT FROM '{CreditedVia.RECONCILIATION}') = (recovered_by_run_id IS NOT NULL)",
+            name="recovered_matches_credit",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
@@ -153,6 +174,10 @@ class TopUpModel(Base):
     operator_payment_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
     credited_via: Mapped[CreditedVia | None] = mapped_column(enum_column(CreditedVia, name="credited_via", length=16))
     credited_at: Mapped[datetime | None]
+    # No index on the key: runs are never deleted, so RESTRICT never reads top-ups by it.
+    recovered_by_run_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("reconciliation_runs.id", ondelete="RESTRICT")
+    )
     created_at: Mapped[datetime]
     updated_at: Mapped[datetime]
 
@@ -178,6 +203,94 @@ class WebhookEventModel(Base):
     signature_ok: Mapped[bool]
     outcome: Mapped[WebhookOutcome] = mapped_column(enum_column(WebhookOutcome, name="webhook_outcome", length=16))
     received_at: Mapped[datetime]
+
+
+class ReconciliationRunModel(Base):
+    """One run of the reconciliation; rows are kept: a recovered top-up and the run's items reference it."""
+
+    __tablename__ = "reconciliation_runs"
+    __table_args__ = (
+        # One live run at most: the store's guard behind the lock of the cursor row.
+        Index(
+            "uq_reconciliation_runs_running",
+            "status",
+            unique=True,
+            postgresql_where=text(f"status = '{ReconciliationStatus.RUNNING}'"),
+        ),
+        # The panel's list: ORDER BY started_at DESC, id DESC.
+        Index("ix_reconciliation_runs_started_at_id", "started_at", "id"),
+        CheckConstraint("cursor_from >= 0", name="cursor_from_not_negative"),
+        CheckConstraint("fetched >= 0 AND recovered >= 0 AND recovered <= fetched", name="counts_consistent"),
+        CheckConstraint(
+            f"(status = '{ReconciliationStatus.RUNNING}') = (finished_at IS NULL)", name="finished_at_matches_status"
+        ),
+        CheckConstraint(
+            f"(status = '{ReconciliationStatus.SUCCEEDED}') = (cursor_to IS NOT NULL)", name="cursor_to_matches_status"
+        ),
+        CheckConstraint(
+            f"(status = '{ReconciliationStatus.FAILED}') = (failure IS NOT NULL)", name="failure_matches_status"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    trigger: Mapped[ReconciliationTrigger] = mapped_column(
+        enum_column(ReconciliationTrigger, name="reconciliation_trigger", length=16)
+    )
+    status: Mapped[ReconciliationStatus] = mapped_column(
+        enum_column(ReconciliationStatus, name="reconciliation_status", length=16)
+    )
+    cursor_from: Mapped[int] = mapped_column(BigInteger)
+    cursor_to: Mapped[int | None] = mapped_column(BigInteger)
+    fetched: Mapped[int]
+    recovered: Mapped[int]
+    failure: Mapped[ReconciliationFailure | None] = mapped_column(
+        enum_column(ReconciliationFailure, name="reconciliation_failure", length=32)
+    )
+    started_at: Mapped[datetime]
+    finished_at: Mapped[datetime | None]
+
+
+class ReconciliationItemModel(Base):
+    """What a run did with one event of the feed; rows are only inserted. ``amount`` is the event's raw sum."""
+
+    __tablename__ = "reconciliation_items"
+    __table_args__ = (
+        # One item per event in a run; also the run key's own index.
+        UniqueConstraint("run_id", "event_id", name="uq_reconciliation_items_run_id_event_id"),
+        # The run's items in the order they were written: WHERE run_id = ? ORDER BY id.
+        Index("ix_reconciliation_items_run_id_id", "run_id", "id"),
+        # The top-up key's own index: RESTRICT and the cleanup of a customer read items by it.
+        Index("ix_reconciliation_items_top_up_id", "top_up_id"),
+        CheckConstraint(
+            f"(action = '{ReconciliationAction.UNKNOWN_PAYMENT}') = (top_up_id IS NULL)", name="top_up_unless_unknown"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    run_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("reconciliation_runs.id", ondelete="RESTRICT"))
+    event_id: Mapped[uuid.UUID]
+    event_type: Mapped[str] = mapped_column(String(64))
+    operator_payment_id: Mapped[uuid.UUID]
+    top_up_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("top_ups.id", ondelete="RESTRICT"))
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    action: Mapped[ReconciliationAction] = mapped_column(
+        enum_column(ReconciliationAction, name="reconciliation_action", length=16)
+    )
+    created_at: Mapped[datetime]
+
+
+class ReconciliationCursorModel(Base):
+    """The position in the operator's feed the next run reads from (D-0017): one row, made on first use."""
+
+    __tablename__ = "reconciliation_cursor"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="single_row"),
+        CheckConstraint("position >= 0", name="position_not_negative"),
+    )
+
+    id: Mapped[int] = mapped_column(SmallInteger, primary_key=True, autoincrement=False)
+    position: Mapped[int] = mapped_column(BigInteger)
+    updated_at: Mapped[datetime]
 
 
 # Marks of the events the receiver has applied: one per (consumer, event), written with the effect (kit inbox).
