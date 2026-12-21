@@ -13,9 +13,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from kit.http.schemas import JsonInt
 from kit.pagination import OffsetPage
-from paymock.application.views import EventView, PaymentView
+from paymock.application.views import DeliveryView, EventView, FaultRuleView, PaymentView
 from paymock.domain.card import FailureCode
+from paymock.domain.deliveries import DeliveryFailure, DeliveryStatus, DeliveryTrigger
 from paymock.domain.events import EventType
+from paymock.domain.faults import MAX_DELAY_S, MAX_REMAINING, FaultMode
 from paymock.domain.money import CURRENCY
 from paymock.domain.payment import PaymentStatus
 
@@ -151,4 +153,117 @@ class EventPageOut(BaseModel):
     def of(cls, page: OffsetPage[EventView]) -> Self:
         return cls(
             items=[EventOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
+
+
+class FaultRuleIn(BaseModel):
+    """A rule of the panel.
+
+    Bounds are the schema's; which mode takes ``delay_s`` is the domain's rule (``fault_rule_invalid``), so the
+    client learns the rule, not a schema error.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: FaultMode
+    delay_s: JsonInt | None = Field(default=None, ge=1, le=MAX_DELAY_S)
+    remaining: JsonInt | None = Field(default=None, ge=1, le=MAX_REMAINING)
+    event_type: EventType | None = None
+    payment_id: uuid.UUID | None = None
+
+
+class FaultRuleOut(BaseModel):
+    """``remaining`` null — unlimited; 0 — spent, kept for history."""
+
+    id: uuid.UUID
+    mode: FaultMode
+    delay_s: int | None
+    remaining: int | None
+    event_type: EventType | None
+    payment_id: uuid.UUID | None
+    created_at: datetime
+
+    @classmethod
+    def of(cls, view: FaultRuleView) -> Self:
+        return cls(
+            id=view.id,
+            mode=view.mode,
+            delay_s=view.delay_s,
+            remaining=view.remaining,
+            event_type=view.event_type,
+            payment_id=view.payment_id,
+            created_at=view.created_at,
+        )
+
+
+class FaultRulePageOut(BaseModel):
+    items: list[FaultRuleOut]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def of(cls, page: OffsetPage[FaultRuleView]) -> Self:
+        return cls(
+            items=[FaultRuleOut.of(view) for view in page.items], total=page.total, limit=page.limit, offset=page.offset
+        )
+
+
+class DeliveryOut(BaseModel):
+    """One delivery of one event.
+
+    ``attempt`` — attempts made of ``max_attempts``; ``response_code`` and ``last_failure`` describe the last one;
+    ``next_attempt_at`` is set while it is ``scheduled``.
+    """
+
+    id: uuid.UUID
+    event_id: uuid.UUID
+    event_type: EventType
+    payment_id: uuid.UUID
+    trigger: DeliveryTrigger
+    status: DeliveryStatus
+    attempt: int
+    max_attempts: int
+    response_code: int | None
+    last_failure: DeliveryFailure | None
+    fault: FaultMode | None
+    next_attempt_at: datetime | None
+    delivered_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+    @classmethod
+    def of(cls, view: DeliveryView, *, max_attempts: int) -> Self:
+        return cls(
+            id=view.id,
+            event_id=view.event_id,
+            event_type=view.event_type,
+            payment_id=view.payment_id,
+            trigger=view.trigger,
+            status=view.status,
+            attempt=view.attempt,
+            max_attempts=max_attempts,
+            response_code=view.response_code,
+            last_failure=view.last_failure,
+            fault=view.fault,
+            next_attempt_at=view.next_attempt_at,
+            delivered_at=view.delivered_at,
+            created_at=view.created_at,
+            updated_at=view.updated_at,
+        )
+
+
+class DeliveryPageOut(BaseModel):
+    items: list[DeliveryOut]
+    total: int
+    limit: int
+    offset: int
+
+    @classmethod
+    def of(cls, page: OffsetPage[DeliveryView], *, max_attempts: int) -> Self:
+        return cls(
+            items=[DeliveryOut.of(view, max_attempts=max_attempts) for view in page.items],
+            total=page.total,
+            limit=page.limit,
+            offset=page.offset,
         )
