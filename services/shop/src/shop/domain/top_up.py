@@ -14,7 +14,7 @@ from enum import StrEnum
 from typing import Final, Self
 
 from kit.domain import Entity
-from shop.domain.errors import TopUpAmountOutOfRangeError
+from shop.domain.errors import TopUpAmountOutOfRangeError, TopUpCreditInvalidError
 from shop.domain.money import CURRENCY, Money
 
 # Limits of one top-up (D-0032, an assumption of the task): the demo scenarios and the seed's prices fit with room.
@@ -64,6 +64,7 @@ class TopUp(Entity[uuid.UUID]):
     credited_at: datetime | None
     created_at: datetime
     updated_at: datetime
+    recovered_by_run_id: uuid.UUID | None
 
     @classmethod
     def create(
@@ -93,6 +94,7 @@ class TopUp(Entity[uuid.UUID]):
             operator_payment_id=None,
             credited_via=None,
             credited_at=None,
+            recovered_by_run_id=None,
             created_at=now,
             updated_at=now,
         )
@@ -112,12 +114,29 @@ class TopUp(Entity[uuid.UUID]):
         self._move(TopUpStatus.PENDING, now)
         return True
 
-    def succeed(self, *, credited_via: CreditedVia, payment_id: uuid.UUID, now: datetime) -> bool:
-        """The payment succeeded and its money is credited now, by ``credited_via``. The caller writes the entry."""
+    def succeed(
+        self,
+        *,
+        credited_via: CreditedVia,
+        payment_id: uuid.UUID,
+        now: datetime,
+        run_id: uuid.UUID | None = None,
+    ) -> bool:
+        """The payment succeeded and its money is credited now, by ``credited_via``. The caller writes the entry.
+
+        A credit of the reconciliation names its run (``run_id``), a webhook's names none: otherwise
+        ``TopUpCreditInvalidError``, before anything moves. A final top-up answers ``False`` first: nothing would
+        move either way, and the outcome ``late`` is the same for any caller.
+        """
+        if self.is_final:
+            return False
+        if (credited_via is CreditedVia.RECONCILIATION) != (run_id is not None):
+            raise TopUpCreditInvalidError(extra={"credited_via": credited_via.value})
         if not self._close(TopUpStatus.SUCCEEDED, payment_id, now):
             return False
         self.credited_via = credited_via
         self.credited_at = now
+        self.recovered_by_run_id = run_id
         return True
 
     def fail(self, *, payment_id: uuid.UUID | None, now: datetime) -> bool:
