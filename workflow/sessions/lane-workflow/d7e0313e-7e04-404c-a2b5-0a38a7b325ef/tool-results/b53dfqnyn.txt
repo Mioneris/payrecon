@@ -1,0 +1,506 @@
+"""Build workflow/ (D-0019) from live sources: masked sessions, index, knowledge snapshot, README.
+
+  python3 -I build.py --out DIR
+
+DIR is wiped first; allowed only under the prefixes of config.json "out_allowed" (the dry-run area and
+<worktree>/workflow). The manifest of the build (file -> source, kind, lines) goes next to the scripts, not into
+DIR. Run harvest.py before (labels), selfcheck.py after.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from harvest import is_blank_line, iter_sources, load_config
+from index import ANCHORS_PATH, build_index, evidence_rows, find_anchors
+from mask import Masker, load_masker
+
+TOOLS = Path(__file__).resolve().parent
+TEMPLATES = TOOLS / "templates"
+MANIFEST_PATH = TOOLS / "manifest.json"
+MB = 1024 * 1024
+
+WIKI_RE = re.compile(r"\[\[(D-\d{4})\]\]")
+LABEL_MD_RE = re.compile(
+    r"<(?:user|owner-[a-z]+(?:-\d+)?|employer(?:-jira)?|project-\d+|infra-\d+|ip(?:-\d+)?|account-id|org-id|bridge-id"
+    r"|claude-session-(?:link|id)|third-party-email|personal-file-\d+)>"
+)
+SNAPSHOT_HEADER = (
+    "> Снимок для `workflow/`. Пути `.claude/…` — локальная база знаний проекта (опубликованные копии: "
+    "`workflow/decisions/`, `workflow/roadmap.md`, `workflow/evidence.md`, `workflow/agent-instructions/`); "
+    "`~/.claude/…` — локальный центр владельца, не публикуется. `[[D-NNNN]]` заменены ссылками.\n\n"
+)
+TEXT_SUFFIXES = {".py", ".md", ".ini", ".txt", ".toml", ".cfg", ".json", ".yml", ".yaml", ".sql"}
+
+
+class Build:
+    def __init__(self, cfg: dict, out: Path) -> None:
+        self.cfg = cfg
+        self.out = out
+        self.repo = Path(cfg["repo_main"])
+        self.masker: Masker = load_masker()
+        self.manifest: dict[str, dict] = {}
+        dec_dir = self.repo / cfg["snapshot"]["decisions"]
+        self.decisions = {p.name[:6]: p.name for p in sorted(dec_dir.glob("D-*.md"))}
+
+    # --- helpers ----------------------------------------------------------------------------------------------
+    def record(self, rel: str, **info: object) -> None:
+        self.manifest[rel] = info
+
+    def links(self, text: str, file_rel: str) -> str:
+        """[[D-NNNN]] -> relative markdown link to workflow/decisions/ (only for decisions that exist)."""
+        base = os.path.relpath("decisions", os.path.dirname(file_rel) or ".")
+
+        def repl(m: re.Match[str]) -> str:
+            name = self.decisions.get(m.group(1))
+            if not name:
+                return m.group(0)
+            href = name if base == "." else f"{base}/{name}"
+            return f"[{m.group(1)}]({href})"
+
+        return WIKI_RE.sub(repl, text)
+
+    def d(self, did: str) -> str:
+        return self.decisions[did]
+
+    def write_md(self, rel: str, text: str, source: str | None = None) -> None:
+        dst = self.out / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(md_escape_labels(text), encoding="utf-8")
+        self.record(rel, kind="generated" if source is None else "snapshot", source=source,
+                    lines=text.count("\n"))
+
+    def snapshot_text(self, src: Path, rel: str, header: bool) -> None:
+        text = src.read_text(encoding="utf-8")
+        masked = "".join(self.masker.text(line) for line in text.splitlines(keepends=True))
+        if rel.endswith(".md"):
+            masked = self.links(masked, rel)
+            if header:
+                masked = SNAPSHOT_HEADER + masked
+            self.write_md(rel, masked, source=str(src))
+            return
+        dst = self.out / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_text(masked, encoding="utf-8")
+        self.record(rel, kind="snapshot", source=str(src), lines=masked.count("\n"))
+
+    # --- sessions ---------------------------------------------------------------------------------------------
+    def sessions(self, index: dict) -> None:
+        parts_by_sid = {s["sid"]: s["parts"] for s in index["sessions"]}
+        self.repaired: dict[str, list[int]] = {}
+        for src in iter_sources(self.cfg):
+            rel = f"sessions/{src.lane}/{src.rel}"
+            if src.kind == "main" and parts_by_sid[src.sid][0]["part"] is not None:
+                self.split_main(src, rel, parts_by_sid[src.sid])
+                continue
+            dst = self.out / rel
+            if src.kind in {"main", "subagent", "model-calls"}:
+                st = self.masker.jsonl_file(src.path, dst)
+                if st.repaired_blank_lines:
+                    self.repaired[rel] = st.repaired_blank_lines
+            elif src.kind == "subagent-meta":
+                st = self.masker.json_file(src.path, dst)
+            else:
+                st = self.masker.text_file(src.path, dst)
+            self.record(rel, kind=f"session-{src.kind}", source=str(src.path), lines=st.lines,
+                        changed_lines=st.changed_lines, first_line=1)
+
+    def split_main(self, src: object, rel: str, parts: list[dict]) -> None:
+        stem = rel.removesuffix(".jsonl")
+        fhs = {}
+        for p in parts:
+            prel = f"{stem}.part{p['part']:02d}.jsonl"
+            (self.out / prel).parent.mkdir(parents=True, exist_ok=True)
+            fhs[p["part"]] = (prel, (self.out / prel).open("wb"), p)
+        changed = dict.fromkeys(fhs, 0)
+        with src.path.open("rb") as fin:  # type: ignore[attr-defined]
+            for i, line in enumerate(fin, 1):
+                part = next(p for p in parts if p["first_line"] <= i <= p["last_line"])["part"]
+                if is_blank_line(line):
+                    fhs[part][1].write(b"\n" if line.endswith(b"\n") else b"")
+                    continue
+                out, ch = self.masker.jsonl_line(line)
+                changed[part] += ch
+                fhs[part][1].write(out)
+        for n, (prel, fh, p) in fhs.items():
+            fh.close()
+            self.record(prel, kind="session-main-part", source=str(src.path),  # type: ignore[attr-defined]
+                        lines=p["last_line"] - p["first_line"] + 1, first_line=p["first_line"],
+                        changed_lines=changed[n])
+
+    # --- references to transcript lines -----------------------------------------------------------------------
+    def line_ref(self, s: dict, line: int) -> tuple[str, int]:
+        """(file path inside workflow/, line inside that file) for a line of a main session."""
+        base = f"sessions/{s['lane']}/{s['sid']}"
+        for p in s["parts"]:
+            if p["part"] is None:
+                return f"{base}.jsonl", line
+            if p["first_line"] <= line <= p["last_line"]:
+                return f"{base}.part{p['part']:02d}.jsonl", line - p["first_line"] + 1
+        msg = f"line {line} outside of {s['sid']}"
+        raise ValueError(msg)
+
+    # --- snapshot ---------------------------------------------------------------------------------------------
+    def snapshot(self, index: dict) -> None:
+        snap = self.cfg["snapshot"]
+        dec_dir = self.repo / snap["decisions"]
+        for p in sorted(dec_dir.glob("*.md")):
+            self.snapshot_text(p, f"decisions/{p.name}", header=p.name == "README.md")
+        self.snapshot_text(self.repo / snap["roadmap"], "roadmap.md", header=True)
+        self.evidence(index)
+        for item in snap["agent_instructions"]:
+            src = self.repo / item
+            files = [src] if src.is_file() else sorted(x for x in src.rglob("*") if x.is_file())
+            for f in files:
+                if "__pycache__" in f.parts:
+                    continue
+                rel = "agent-instructions/" + f.relative_to(self.repo / ".claude").as_posix()
+                self.snapshot_text(f, rel, header=rel == "agent-instructions/CLAUDE.md")
+        for item in snap["qa_tests"]:
+            src = self.repo / item
+            for f in sorted(x for x in src.rglob("*") if x.is_file()):
+                if "__pycache__" in f.parts or f.suffix not in TEXT_SUFFIXES:
+                    continue
+                rel = "qa-tests/" + f.relative_to(self.repo / "qa").as_posix()
+                self.snapshot_text(f, rel, header=False)
+        tpl = (TEMPLATES / "qa-tests-README.md").read_text(encoding="utf-8")
+        self.write_md("qa-tests/README.md", tpl.replace("{{d0019}}", self.d("D-0019")))
+
+    def evidence(self, index: dict) -> None:
+        src = self.repo / self.cfg["snapshot"]["evidence"]
+        anchors, gaps = find_anchors(index, self.cfg)
+        if gaps:
+            msg = "evidence anchors missing (fix evidence-anchors.json by hand, \"manual\": true):\n  " + "\n  ".join(gaps)
+            raise SystemExit(msg)
+        ANCHORS_PATH.write_text(json.dumps(anchors, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        by_sid = {s["sid"]: s for s in index["sessions"]}
+        phases = {r["phase"] for r in evidence_rows(self.cfg)}
+        out_lines = []
+        for line in src.read_text(encoding="utf-8").splitlines(keepends=True):
+            m = re.match(r"^\| (\d+\.\d+) ", line)
+            if m and m.group(1) in phases:
+                a = anchors[m.group(1)]
+                cells = []
+                for key, title in (("closure", "закрытие"), ("merge", "merge"), ("verdict", "вердикт")):
+                    ref = a.get(key)
+                    if not ref:
+                        continue
+                    path, ln = self.line_ref(by_sid[ref["sid"]], ref["line"])
+                    cells.append(f"[{title}: `{ref['sid'][:8]}:{ln}`]({path}#L{ln})")
+                body = line.rstrip("\n").rstrip()
+                if not body.endswith("| — |"):
+                    msg = f"evidence row {m.group(1)}: last cell is not «—»"
+                    raise SystemExit(msg)
+                line = body[: -len("— |")] + "<br>".join(cells) + " |\n"
+            out_lines.append(line)
+        text = "".join(self.masker.text(x) for x in out_lines)
+        self.write_md("evidence.md", SNAPSHOT_HEADER + self.links(text, "evidence.md"), source=str(src))
+
+    # --- index and readme -------------------------------------------------------------------------------------
+    def index_files(self, index: dict) -> None:
+        public = {k: v for k, v in index.items()}
+        public["sessions"] = [{k: v for k, v in s.items() if not k.startswith("_")} for s in index["sessions"]]
+        for s in public["sessions"]:
+            s["files"] = self.session_files(s)
+            for a in s["subagents"]:
+                a["description"] = self.masker.text(a["description"])
+        public["repaired_blank_lines"] = self.repaired
+        dst = self.out / "sessions/INDEX.json"
+        dst.write_text(json.dumps(public, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        self.record("sessions/INDEX.json", kind="generated", source=None, lines=None)
+        self.write_md("sessions/INDEX.md", render_index_md(public, self))
+
+    def session_files(self, s: dict) -> list[str]:
+        base = f"sessions/{s['lane']}/{s['sid']}"
+        if s["parts"][0]["part"] is None:
+            return [f"{base}.jsonl"]
+        return [f"{base}.part{p['part']:02d}.jsonl" for p in s["parts"]]
+
+    def readme(self, index: dict) -> None:
+        sm = index["summary"]
+        rows = ["| Роль | Сессий | Окон владельцу | Субагенты по типам |", "|---|---|---|---|"]
+        for role, r in sm["by_role"].items():
+            subs = ", ".join(f"{k} {v}" for k, v in sorted(r["subagents"].items())) or "—"
+            rows.append(f"| {role} | {r['sessions']} | {r['windows']} | {subs} |")
+        subs_total = sum(sm["subagents"].values())
+        tpl = (TEMPLATES / "README.md").read_text(encoding="utf-8")
+        values = {
+            "sessions_total": str(sm["sessions"]),
+            "role_table": "\n".join(rows),
+            "windows_total": str(sm["windows"]),
+            "subagents_total": f"{subs_total} (" + ", ".join(f"{k} {v}" for k, v in sorted(sm["subagents"].items())) + ")",
+            "compacts_total": str(sm["compacts"]),
+        }
+        for did in ("D-0019", "D-0020", "D-0021", "D-0036"):
+            values["d" + did[2:]] = self.d(did)
+        for k, v in values.items():
+            tpl = tpl.replace("{{" + k + "}}", v)
+        self.write_md("README.md", tpl)
+
+    def masking(self) -> None:
+        entries = json.loads((TOOLS / "labels.local.json").read_text(encoding="utf-8"))["entries"]
+        by_cat: dict[str, dict] = {}
+        for e in entries:
+            c = by_cat.setdefault(e["category"], {"label": e["base"], "values": 0})
+            c["values"] += 1
+        stats = self.masker.stats
+        rows = ["| Категория | Метка | Значений в таблице | Замен в этой сборке |", "|---|---|---|---|"]
+        for cat in sorted(set(by_cat) | set(stats)):
+            info = by_cat.get(cat, {"label": GENERAL_LABELS.get(cat, f"<{cat}>"), "values": 0})
+            rows.append(f"| {CATEGORY_TITLES.get(cat, cat)} | `{info['label']}` | {info['values']} | {stats.get(cat, 0)} |")
+        tpl = (TEMPLATES / "MASKING.md").read_text(encoding="utf-8")
+        tpl = tpl.replace("{{d0016}}", self.d("D-0016")).replace("{{d0039}}", self.d("D-0039"))
+        tpl = tpl.replace("{{legend}}", "\n".join(rows))
+        tpl = tpl.replace("{{selfcheck}}", SELFCHECK_PENDING)
+        self.write_md("sessions/MASKING.md", tpl)
+
+
+SELFCHECK_PENDING = "<!-- selfcheck:begin -->\nСамопроверка ещё не запускалась.\n<!-- selfcheck:end -->"
+GENERAL_LABELS = {"claude-session-link": "<claude-session-link>", "claude-session-id": "<claude-session-id>",
+                  "third-party-email": "<third-party-email>", "ip": "<ip>"}
+CATEGORY_TITLES = {
+    "login": "логин и домашний каталог владельца",
+    "owner-name": "имя и фамилия владельца",
+    "owner-email": "почта владельца",
+    "employer": "работодатель владельца",
+    "employer-jira": "Jira работодателя",
+    "project": "проекты работодателя и клиентов",
+    "infra": "инфраструктура работодателя (провайдер, регион, город, кластер)",
+    "ip": "адреса IPv4",
+    "account-id": "идентификатор аккаунта Claude",
+    "org-id": "идентификатор организации Claude",
+    "bridge-id": "идентификатор удалённой сессии",
+    "claude-session-link": "ссылка на сессию claude.ai",
+    "claude-session-id": "идентификатор сессии claude.ai",
+    "third-party-email": "почта третьих лиц",
+    "personal-file": "личные файлы владельца (имена из листингов)",
+}
+
+
+def md_escape_labels(text: str) -> str:
+    """Escape <label> outside code so GitHub does not swallow it as an HTML tag."""
+    out, fence = [], False
+    for line in text.splitlines(keepends=True):
+        if line.lstrip().startswith("```"):
+            fence = not fence
+            out.append(line)
+            continue
+        if fence:
+            out.append(line)
+            continue
+        segs = line.split("`")
+        for k in range(0, len(segs), 2):
+            segs[k] = LABEL_MD_RE.sub(lambda m: "\\" + m.group(0), segs[k])
+        out.append("`".join(segs))
+    return "".join(out)
+
+
+def command_of(first: str) -> str:
+    if not first:
+        return "—"
+    return "`" + first.replace("`", "'").replace("|", "\\|")[:160] + "`"
+
+
+def mb(n: int) -> str:
+    return f"{n / MB:.1f}"
+
+
+def render_index_md(index: dict, b: Build) -> str:
+    sm = index["summary"]
+    lines = [
+        "# Индекс сессий",
+        "",
+        f"{sm['sessions']} сессий Claude Code по четырём каталогам проекта (основной и три worktree дорожек "
+        "[D-0020](../decisions/" + b.d("D-0020") + ")). Подфаза и роль выведены из первой команды сессии "
+        "(`/investigate`, `/plan` — «Подфаза X.Y»; `/test red=`, `/continue`, `/test transfer=` — слаг scratchpad'а → "
+        "подфаза по `roadmap.md`). Время — UTC. Окна — вызовы `AskUserQuestion` (вопрос владельцу с вариантами). "
+        "Машинно-читаемо — [`INDEX.json`](INDEX.json); маска — [`MASKING.md`](MASKING.md).",
+        "",
+        "## Сводка по ролям",
+        "",
+        "| Роль | Сессий | Окон | С ответом | Субагенты |",
+        "|---|---|---|---|---|",
+    ]
+    for role, r in sm["by_role"].items():
+        subs = ", ".join(f"{k} {v}" for k, v in sorted(r["subagents"].items())) or "—"
+        lines.append(f"| {role} | {r['sessions']} | {r['windows']} | {r['windows_answered']} | {subs} |")
+    lines += ["", "## Сессии", ""]
+    for lane in b.cfg["lanes"]:
+        ss = [s for s in index["sessions"] if s["lane"] == lane]
+        if not ss:
+            continue
+        lines += [f"### Дорожка `{lane}`", "",
+                  "| Подфаза | Роль | Сессия | Начало → конец (UTC) | Строк | МБ | Окна | Субагенты | Компакты | Первая команда |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for s in ss:
+            files = s["files"]
+            link = " ".join(f"[{s['sid'][:8]}{'' if len(files) == 1 else ' ч.' + str(k + 1)}](../{f})"
+                            for k, f in enumerate(files))
+            t0 = (s["start_utc"] or "")[:16].replace("T", " ")
+            t1 = (s["end_utc"] or "")[11:16]
+            subs = ", ".join(f"{k} {v}" for k, v in sorted(s["subagents_by_type"].items())) or "—"
+            w = s["windows"]
+            lines.append(f"| {s['phase']} | {s['role']} | {link} | {t0} → {t1} | {s['lines']} | {mb(s['bytes'])} | "
+                         f"{w['calls']} | {subs} | {len(s['compacts']) or '—'} | {command_of(s['first_message'])} |")
+        lines.append("")
+    lines += ["## Субагенты", "",
+              "Файл субагента и строка вызова `Agent` в главной сессии (по `toolUseId` из `.meta.json`).", "",
+              "| Сессия | Тип | Задача | Файл | Вызов |", "|---|---|---|---|---|"]
+    for s in index["sessions"]:
+        for a in s["subagents"]:
+            call = "—"
+            if a["call_line"]:
+                path, ln = b.line_ref(s, a["call_line"])
+                call = f"[строка {ln}](../{path}#L{ln})"
+            desc = a["description"].replace("|", "\\|")
+            lines.append(f"| {s['sid'][:8]} ({s['phase']}) | {a['type']} | {desc} | [{Path(a['file']).name}]"
+                         f"(../sessions/{a['file']}) | {call} |")
+    lines += ["", "## Компакты контекста", "",
+              "| Сессия | Строка `compact_boundary` | trigger | Токенов до → после | Сводка (`isCompactSummary`) |",
+              "|---|---|---|---|---|"]
+    for s in index["sessions"]:
+        for k, c in enumerate(s["compacts"]):
+            summ = s["compact_summaries"][k] if k < len(s["compact_summaries"]) else "—"
+            lines.append(f"| {s['sid'][:8]} | {c['line']} | {c['trigger']} | {c['preTokens']} → {c['postTokens']} | {summ} |")
+    split = [s for s in index["sessions"] if s["parts"][0]["part"] is not None]
+    if split:
+        lines += ["", "## Разбитые файлы (> 45 МБ)", "", "| Сессия | Часть | Строки исходника |", "|---|---|---|"]
+        for s in split:
+            for p in s["parts"]:
+                lines.append(f"| {s['sid'][:8]} | {p['part']} | {p['first_line']}–{p['last_line']} |")
+    if index["repaired_blank_lines"]:
+        lines += ["", "## Пустые строки вместо NUL", "",
+                  "Строки из одних NUL-байтов (оборванная запись живого транскрипта) — пустые; номер сохранён.", ""]
+        for rel, nums in index["repaired_blank_lines"].items():
+            lines.append(f"- `{rel}`: {', '.join(map(str, nums))}")
+    lines += ["", "## Не опубликовано", "",
+              "Сессии доработки локального центра workflow владельца по заявке проекта вне каталогов проекта — не "
+              "публикуются ([D-0039](../decisions/" + b.d("D-0039") + "), [D-0019](../decisions/" + b.d("D-0019")
+              + ")):", "", "| Сессия | Время (UTC) | Что | Почему не опубликована |", "|---|---|---|---|"]
+    for u in index["unpublished"]:
+        lines.append(f"| {u['sid']} | {u['when_utc']} | {u['what']} | {u['why']} |")
+    return "\n".join(lines) + "\n"
+
+
+def check_out(cfg: dict, out: Path) -> Path:
+    out = out.resolve()
+    allowed = [Path(p).resolve() for p in cfg["out_allowed"]]
+    if not any(out == a or a in out.parents for a in allowed) or out in {Path("/"), Path.home()}:
+        msg = f"refusing to write into {out}: not under {cfg['out_allowed']}"
+        raise SystemExit(msg)
+    return out
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--out", required=True, type=Path)
+    args = ap.parse_args()
+    cfg = load_config()
+    out = check_out(cfg, args.out)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    b = Build(cfg, out)
+    index = build_index(cfg, b.masker.text)
+    b.sessions(index)
+    b.snapshot(index)
+    b.index_files(index)
+    b.readme(index)
+    b.masking()
+    MANIFEST_PATH.write_text(json.dumps({"out": str(out), "files": b.manifest}, ensure_ascii=False, indent=1) + "\n",
+                             encoding="utf-8")
+    total = sum(f.stat().st_size for f in out.rglob("*") if f.is_file())
+    print(f"built {out}: {len(b.manifest)} files, {mb(total)} MB; sessions {index['summary']['sessions']}")
+    print("masking replacements by category:", dict(sorted(b.masker.stats.items())))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+# Как делался payrecon: процесс работы с агентами
+
+Каталог — отобранный снимок процесса ([D-0019](decisions/{{d0019}})): как задание разбивалось на подфазы, кто их
+выполнял, чем подтверждалось закрытие и где это видно в полном экспорте сессий Claude Code. Продукт, его запуск и
+приёмочные проверки — в корне репозитория; здесь только процесс.
+
+| Что | Зачем читать |
+|---|---|
+| [`roadmap.md`](roadmap.md) | глобальный план: восемь фаз, промты подфаз дословно, «Журнал фаз» с вердиктами штаба |
+| [`evidence.md`](evidence.md) | по каждой принятой подфазе: красный до кода, `verify`, мутации, миграции, merge, CI, вердикт и строки транскрипта, где это видно |
+| [`decisions/`](decisions/README.md) | решения `D-NNNN` как есть: контекст, выбор, отвергнутое; кто решил (`decided_by`) |
+| [`agent-instructions/`](agent-instructions/CLAUDE.md) | `CLAUDE.md` и правила проекта, которые агент получал в каждой сессии |
+| [`qa-tests/`](qa-tests/README.md) | код тестов рабочего цикла (`qa/int`, `qa/unit`) — для чтения |
+| [`sessions/INDEX.md`](sessions/INDEX.md) | {{sessions_total}} сессий: файл → подфаза → роль → окна владельцу, субагенты, компакты; машинно — `INDEX.json` |
+| [`sessions/MASKING.md`](sessions/MASKING.md) | что замаскировано, какими метками и итог самопроверки маски |
+
+## Штаб и реализаторы
+
+- **Штаб** — одна длинная сессия глобального планирования: разобрал ТЗ, написал `roadmap.md`, запускал подфазы и
+  принимал их. Он не пишет код продукта.
+- **Реализаторы** — сессии подфазы. У каждой подфазы цепочка: исследование и план (`/investigate` → `/plan`, брифинг и
+  scratchpad с чеклистом) → тесты red (`/test red`, только для `red-first`) → реализация (`/continue`) → тесты
+  закрытие (`/test` после `/qa-transfer`). Следующую сессию цепочки открывает сама сессия командой `/new-session` с
+  готовым промтом ([D-0021](decisions/{{d0021}})); конвейер без человека выключен.
+- **Параллельные дорожки** ([D-0020](decisions/{{d0020}})): после 3.1 бэкенд (A), SPA (B), приёмочный набор (C) и
+  подготовка этого каталога (D) шли в отдельных git worktree; каждая вливалась в `main` сама. В индексе сессий
+  дорожка — каталог `sessions/<дорожка>/`.
+
+## red-first
+
+Подфазы, меняющие поведение бэкенда, — `red-first`: отдельная сессия пишет тесты по требованиям плана **до кода** и
+записывает их красный прогон (артефакт с отпечатком дерева); сессия реализации не правит эти тесты, а доводит код
+до зелёного; закрывающая сессия добавляет тесты прохода по коду, мутационное тестирование, fuzz и проверку миграций
+на данных и выдаёт `make verify` — «proven» на дереве, равном влитому merge-коммиту. Колонка «Красный до кода» в
+`evidence.md` — время записи красного против времени первого коммита кода. Подфазы каркаса, фронта и самого
+приёмочного набора — `tdd: none`: доказательство — гейты и сценарий.
+
+## Приёмка штабом (A1–A8)
+
+Штаб принимает подфазу без повторных прогонов, только чтением: A1 статус и журнал, A2 чеклист плана закрыт, A3 git
+(merge-коммит `--no-ff`, только файлы Scope, без секретов), A4 CI merge-коммита по публичному API Actions,
+A5 доказательства тестов (`make qa-state`: красный до кода, `verify` proven), A6 каждый пункт «Готово» с якорем,
+A7 документация и решения, A8 блокеры. Итог — `accepted` или `returned` в «Журнале фаз» и строка `evidence.md`.
+Полная таблица — `roadmap.md` § «Штаб: приёмка подфазы».
+
+## Гейты
+
+До слияния: `ruff check --no-fix`, `ruff format --check`, `pyright -p pyproject.toml`, `lint-imports` (границы слоёв);
+для `red-first` — `make verify`; для фронта — сборка и линт. Линтеры, типы и границы слоёв (и сборка фронта) идут
+ещё и в GitHub Actions на каждый пуш; номер run merge-коммита — в `evidence.md`.
+
+## Как здесь используются агенты
+
+Позиция владельца — [D-0036](decisions/{{d0036}}). Уровень автономии агента зависит от задачи: насколько она
+покрыта гейтами, сколько в ней решений владельца и какой у неё объём. В рабочих проектах небольшие фиксы отдаются
+агентам целиком, а большая фича идёт в интерактивной сессии, где по ходу возникают вопросы владельцу и работу можно
+поправить на лету. Это задание — случай большой фичи с плотными решениями, поэтому реализация и тесты шли в
+управляемых сессиях, а субагенты — разведка: исследование кода, документация библиотек, поиск эталонов, сверки
+веером. Они не коммитят, не пушат и не пишут в БД.
+
+Цифры по экспорту ({{sessions_total}} сессий, окна — вопросы владельцу `AskUserQuestion`, субагенты — по `agentType`):
+
+{{role_table}}
+
+Всего: окон владельцу {{windows_total}}, субагентов {{subagents_total}}, компактов контекста {{compacts_total}}.
+Оркестрация есть, но под контролем: штаб запускает подфазы и принимает их по A1–A8, независимые подфазы идут
+параллельными дорожками, зависимые — по очереди.
+
+## Как читать транскрипты
+
+- Начать с [`sessions/INDEX.md`](sessions/INDEX.md): у каждой сессии подфаза, роль, первая команда, время (UTC),
+  окна, субагенты со ссылкой на файл и строку вызова в главной сессии.
+- Файл сессии — JSONL Claude Code как есть: одна строка — одно событие, порядок и число строк совпадают с
+  исходником, поэтому ссылки `файл:строка` из `evidence.md` точны. Субагенты — `<сессия>/subagents/`, длинные выводы
+  инструментов — `<сессия>/tool-results/`.
+- Сведения о третьих лицах и персональные данные заменены метками (`<user>`, `<employer>`, `<project-N>` …) —
+  [`sessions/MASKING.md`](sessions/MASKING.md). События не удалялись и не переставлялись.
+- Пути `.claude/…` в текстах — локальная база знаний проекта (опубликованные копии — этот каталог); `~/.claude/…` —
+  локальный центр владельца (каноны, команды, тестовый кит), он не публикуется ([D-0019](decisions/{{d0019}})).

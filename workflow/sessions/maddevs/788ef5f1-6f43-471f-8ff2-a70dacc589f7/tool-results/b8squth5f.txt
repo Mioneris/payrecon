@@ -1,0 +1,608 @@
+     1	"""Data of the shop domain for the qa suites: seed ids, paths, a customer of the test's own.
+     2	
+     3	Source of the seed and the contract: scratchpad-customers-catalog-orders.md § Design (S1 — code not written yet).
+     4	Top-ups and the operator's webhook: scratchpad-top-up-webhook.md § Design (S1 — code not written yet).
+     5	
+     6	Rows of `shop.webhook_events` and `shop.inbox` are not deleted by the tests: the journal only grows (like the event
+     7	feed of paymock) and refers to no row by key; isolation is by the test's own event and payment ids. Top-ups go with
+     8	their customer (`_drop_customer`), after the account's ledger that references them.
+     9	"""
+    10	
+    11	from __future__ import annotations
+    12	
+    13	import uuid
+    14	from decimal import Decimal
+    15	from typing import Any
+    16	
+    17	from qa.kit import assertions as a
+    18	from qa.kit.db import StandDB
+    19	from qa.kit.http import Api
+    20	
+    21	BASE = "/api/shop/v1"
+    22	DEMO_CUSTOMERS = f"{BASE}/demo/customers"
+    23	DEMO_LOGIN = f"{BASE}/demo/login"
+    24	PRODUCTS = f"{BASE}/products"
+    25	ORDERS = f"{BASE}/orders"
+    26	ACCOUNT = f"{BASE}/account"
+    27	LEDGER = f"{BASE}/account/ledger"
+    28	TOP_UPS = f"{BASE}/top-ups"
+    29	OPERATOR_WEBHOOK = f"{BASE}/webhooks/operator"
+    30	
+    31	# Seed revision (§ Design, «Сид»): fixed UUID v7.
+    32	ANNA = uuid.UUID("0193f000-0000-7000-8000-000000000001")
+    33	BORIS = uuid.UUID("0193f000-0000-7000-8000-000000000002")
+    34	FUZZ = uuid.UUID("0193f000-0000-7000-8000-000000000003")  # the fuzz account (TOKEN_CMD): tests never use it
+    35	# Demo customers of 4.1 (data revision `20261221_demo_seed_more_customers`, R23): for the hand demo, tests never log
+    36	# in as them.
+    37	VERA = uuid.UUID("0193f000-0000-7000-8000-000000000004")
+    38	GLEB = uuid.UUID("0193f000-0000-7000-8000-000000000005")
+    39	DINA = uuid.UUID("0193f000-0000-7000-8000-000000000006")
+    40	EGOR = uuid.UUID("0193f000-0000-7000-8000-000000000007")
+    41	SEED_CUSTOMERS_4_1 = {VERA: "Вера", GLEB: "Глеб", DINA: "Дина", EGOR: "Егор"}
+    42	SEED_CUSTOMERS = {ANNA: "Анна", BORIS: "Борис", FUZZ: "Fuzz", **SEED_CUSTOMERS_4_1}
+    43	
+    44	HEADPHONES = uuid.UUID("0193f000-0000-7000-8000-000000000201")
+    45	MUG = uuid.UUID("0193f000-0000-7000-8000-000000000202")
+    46	BACKPACK = uuid.UUID("0193f000-0000-7000-8000-000000000203")
+    47	SEED_PRODUCTS = {
+    48	    HEADPHONES: {"sku": "HEADPHONES-80", "title": "Наушники", "price": "80.00"},
+    49	    MUG: {"sku": "MUG-15", "title": "Кружка", "price": "15.00"},
+    50	    BACKPACK: {"sku": "BACKPACK-120", "title": "Рюкзак", "price": "120.50"},
+    51	}
+    52	
+    53	PAGE_FIELDS = {"items", "total", "limit", "offset"}  # D-0018: limit/offset envelope of every list
+    54	MAX_OFFSET = 2**31 - 1
+    55	
+    56	AUDIENCE = "payrecon-shop"
+    57	DEFAULT_TOKEN_TTL_S = 86400
+    58	ORDER_FIELDS = {"id", "product_id", "amount", "status", "created_at", "paid_at"}
+    59	
+    60	ORDERS_OF = "SELECT id, customer_id, product_id, amount, status, paid_at FROM shop.orders WHERE customer_id = %s"
+    61	ACCOUNT_FIELDS = {"currency", "balance"}
+    62	LEDGER_ENTRY_FIELDS = {"id", "kind", "amount", "balance_after", "order_id", "top_up_id", "created_at"}
+    63	
+    64	# Storage slices of the money flow (scratchpad-ledger-order-payment § Данные): the account row, its ledger, an order.
+    65	ACCOUNT_ROW = "SELECT id, customer_id, currency, balance FROM shop.accounts WHERE id = %s"
+    66	LEDGER_OF = (
+    67	    "SELECT id, account_id, kind, amount, balance_after, order_id, top_up_id, created_at"
+    68	    " FROM shop.ledger_entries WHERE account_id = %s"
+    69	)
+    70	ORDER_ROW = "SELECT id, customer_id, product_id, amount, status, paid_at FROM shop.orders WHERE id = %s"
+    71	
+    72	# Top-ups (scratchpad-top-up-webhook § Design «Данные», «HTTP»).
+    73	TOP_UP_FIELDS = {"id", "amount", "currency", "status", "credited_via", "credited_at", "created_at"}
+    74	TOP_UP_CREATED_FIELDS = TOP_UP_FIELDS | {"payment_id", "client_secret"}
+    75	TOP_UP_ROW = (
+    76	    "SELECT id, customer_id, idempotency_key, amount, status, operator_payment_id, credited_via, credited_at"
+    77	    " FROM shop.top_ups WHERE id = %s"
+    78	)
+    79	TOP_UPS_OF = (
+    80	    "SELECT id, customer_id, idempotency_key, amount, status, operator_payment_id, credited_via, credited_at"
+    81	    " FROM shop.top_ups WHERE customer_id = %s"
+    82	)
+    83	# The journal of the receiver: one row per request (D-0030), keyed by its own id; `event_id` repeats on a duplicate.
+    84	JOURNAL_OF = "SELECT id, event_id, payment_id, type, signature_ok, outcome FROM shop.webhook_events WHERE event_id = %s"
+    85	# The inbox mark of an event (kit inbox, PK (consumer, event_id)); `event_id` stands for the key of the slice.
+    86	INBOX_OF = "SELECT event_id AS id, consumer FROM shop.inbox WHERE event_id = %s"
+    87	INBOX_CONSUMER = "operator-webhook"
+    88	TOP_UP_MIN = "1.00"
+    89	TOP_UP_MAX = "10000.00"
+    90	
+    91	
+    92	def own_customer(stand_db: StandDB, cleanup: Any, name: str) -> uuid.UUID:
+    93	    """A customer only this test logs in as: lists and storage diffs of its orders are exact under xdist.
+    94	
+    95	    There is no endpoint that creates a customer (seed only), so the row is seeded here. Call it after the test's
+    96	    first assertion on the API: on a stand without the feature the test must fail on behaviour, not on a missing table.
+    97	    """
+    98	    customer_id = uuid.uuid4()
+    99	    stand_db.execute("INSERT INTO shop.customers (id, name) VALUES (%s, %s)", (customer_id, name))
+   100	    cleanup.add(f"customer {customer_id} and its orders", lambda: _drop_customer(stand_db, customer_id))
+   101	    return customer_id
+   102	
+   103	
+   104	def _drop_customer(stand_db: StandDB, customer_id: uuid.UUID) -> None:
+   105	    # orders.customer_id and top_ups.customer_id are FK RESTRICT: they go first. The ledger entries that reference the
+   106	    # top-ups went with the account, whose cleanup runs before this one (LIFO).
+   107	    stand_db.execute("DELETE FROM shop.orders WHERE customer_id = %s", (customer_id,))
+   108	    stand_db.execute("DELETE FROM shop.top_ups WHERE customer_id = %s", (customer_id,))
+   109	    stand_db.execute("DELETE FROM shop.customers WHERE id = %s", (customer_id,))
+   110	
+   111	
+   112	def own_account(stand_db: StandDB, cleanup: Any, customer_id: uuid.UUID, balance: str) -> uuid.UUID:
+   113	    """The customer's account holding `balance`, funded the way 4.1 will fund it: one `topup_credit` entry of the
+   114	    same amount, so I1 (balance = the sum of the entries) holds from the first row. A zero balance has no entry.
+   115	
+   116	    There is no top-up entry until 4.1 (CreditTopUp has no entry point in 2.2), so the entry is seeded here. The
+   117	    account's cleanup removes every entry of the account — its order debits included — and runs before the
+   118	    customer's (LIFO), whose orders the debits reference: call this after `own_customer`.
+   119	    """
+   120	    account_id = uuid.uuid4()
+   121	    stand_db.execute(
+   122	        "INSERT INTO shop.accounts (id, customer_id, currency, balance) VALUES (%s, %s, 'USD', 0)",
+   123	        (account_id, customer_id),
+   124	    )
+   125	    cleanup.add(f"account {account_id} and its ledger", lambda: _drop_account(stand_db, account_id))
+   126	    if Decimal(balance) > 0:
+   127	        top_up(stand_db, account_id, balance)
+   128	    return account_id
+   129	
+   130	
+   131	def top_up(stand_db: StandDB, account_id: uuid.UUID, amount: str) -> uuid.UUID:
+   132	    """A seeded credited top-up: the `top_ups` row (succeeded via webhook — `ledger_entries.top_up_id` is a foreign
+   133	    key since 4.1), then a `topup_credit` entry and the balance raised by it, in one transaction. The entry id is UUIDv7
+   134	    taken now, so it sorts before every entry the service writes later. The top-up goes with the account's customer."""
+   135	    customer_id = stand_db.scalar("SELECT customer_id FROM shop.accounts WHERE id = %s", (account_id,))
+   136	    top_up_id = seed_top_up(stand_db, customer_id, amount, status="succeeded", payment_id=uuid.uuid4())
+   137	    entry_id = uuid.uuid7()
+   138	    stand_db.execute(
+   139	        "WITH credited AS ("
+   140	        " UPDATE shop.accounts SET balance = balance + %(amount)s WHERE id = %(account)s RETURNING balance)"
+   141	        " INSERT INTO shop.ledger_entries"
+   142	        " (id, account_id, kind, amount, balance_after, order_id, top_up_id, created_at)"
+   143	        " SELECT %(entry)s, %(account)s, 'topup_credit', %(amount)s, credited.balance, NULL, %(top_up)s, now()"
+   144	        " FROM credited",
+   145	        {"amount": Decimal(amount), "account": account_id, "entry": entry_id, "top_up": top_up_id},
+   146	    )
+   147	    return entry_id
+   148	
+   149	
+   150	def seed_top_up(  # noqa: PLR0913
+   151	    stand_db: StandDB,
+   152	    customer_id: uuid.UUID,
+   153	    amount: str,
+   154	    *,
+   155	    status: str,
+   156	    payment_id: uuid.UUID | None,
+   157	    top_up_id: uuid.UUID | None = None,
+   158	) -> uuid.UUID:
+   159	    """A `top_ups` row straight in the store, as the service would have left it in `status` (a succeeded one is
+   160	    credited via webhook now); no ledger entry. For the receiver's tests: a top-up made through the API has a real
+   161	    payment in qa-paymock whose own expiry (TTL 5 s) would race the test's events. Removed with its customer."""
+   162	    top_up_id = top_up_id or uuid.uuid7()
+   163	    stand_db.execute(
+   164	        "INSERT INTO shop.top_ups (id, customer_id, idempotency_key, amount, status, operator_payment_id,"
+   165	        " credited_via, credited_at, created_at, updated_at)"
+   166	        " VALUES (%(id)s, %(customer)s, %(key)s, %(amount)s, %(status)s, %(payment)s,"
+   167	        " CASE WHEN %(credited)s THEN 'webhook' END, CASE WHEN %(credited)s THEN now() END,"
+   168	        " now(), now())",
+   169	        {
+   170	            "id": top_up_id,
+   171	            "customer": customer_id,
+   172	            "key": f"seed-{top_up_id}",
+   173	            "amount": Decimal(amount),
+   174	            "status": status,
+   175	            "payment": payment_id,
+   176	            # A flag of its own: `status` in a CASE would be deduced text there and varchar in VALUES (psycopg refuses).
+   177	            "credited": status == "succeeded",
+   178	        },
+   179	    )
+   180	    return top_up_id
+   181	
+   182	
+   183	def _drop_account(stand_db: StandDB, account_id: uuid.UUID) -> None:
+   184	    # ledger_entries.account_id is FK RESTRICT: the entries go first.
+   185	    stand_db.execute("DELETE FROM shop.ledger_entries WHERE account_id = %s", (account_id,))
+   186	    stand_db.execute("DELETE FROM shop.accounts WHERE id = %s", (account_id,))
+   187	
+   188	
+   189	def no_account_yet(client: Api) -> None:
+   190	    """The first assertion of a money test, before any row of the ledger is seeded: a customer without an account
+   191	    reads `account_not_found` (R6). On a stand without the feature the test fails here, on behaviour, not on a
+   192	    missing table."""
+   193	    a.error(client.get(ACCOUNT), "not_found", code="account_not_found")
+   194	
+   195	
+   196	def pay_path(order_id: uuid.UUID | str) -> str:
+   197	    return f"{ORDERS}/{order_id}/pay"
+   198	
+   199	
+   200	def top_up_path(top_up_id: uuid.UUID | str) -> str:
+   201	    return f"{TOP_UPS}/{top_up_id}"
+   202	
+   203	
+   204	def top_ups_served(api: Api) -> None:
+   205	    """The first assertion of a top-up test, before any row of the test is seeded: the list of top-ups answers a seeded
+   206	    customer. On a stand without the feature the test fails here, on behaviour (route_not_found), not on a missing
+   207	    table in a seed or a cleanup."""
+   208	    page(as_customer(api, ANNA), TOP_UPS, limit=1, offset=0)
+   209	
+   210	
+   211	def create_top_up(client: Api, amount: str, idempotency_key: str) -> Any:
+   212	    """POST /top-ups as the client; the raw response (status, body and the replay header are the test's to check)."""
+   213	    return client.post(TOP_UPS, json={"amount": amount}, headers={"Idempotency-Key": idempotency_key})
+   214	
+   215	
+   216	def login(api: Api, customer_id: uuid.UUID) -> dict[str, Any]:
+   217	    """Demo login through the client's own entry; returns the whole body."""
+   218	    return a.status(api.post(DEMO_LOGIN, json={"customer_id": str(customer_id)}), 200)
+   219	
+   220	
+   221	def as_customer(api: Api, customer_id: uuid.UUID) -> Api:
+   222	    return api.anonymous().as_token(a.field(login(api, customer_id), "access_token"))
+   223	
+   224	
+   225	def place_order(client: Api, product_id: uuid.UUID) -> dict[str, Any]:
+   226	    return a.status(client.post(ORDERS, json={"product_id": str(product_id)}), 201)
+   227	
+   228	
+   229	def catalog_price(api: Api, product_id: uuid.UUID) -> Decimal:
+   230	    """Price as the client sees it in the catalog — the first step of the order flow."""
+   231	    pages = walk(api, PRODUCTS, limit=100)
+   232	    item = next((p for p in pages if p["id"] == str(product_id)), None)
+   233	    assert item is not None, f"product {product_id} is not in the catalog: {pages!r}"
+   234	    return Decimal(item["price"])
+   235	
+   236	
+   237	def page(client: Api, path: str, *, limit: int, offset: int) -> dict[str, Any]:
+   238	    """One page of a list (D-0018): the envelope is exactly {items, total, limit, offset}, limit/offset echo the
+   239	    request, the page holds at most `limit` items."""
+   240	    body = a.status(client.get(path, params={"limit": limit, "offset": offset}), 200)
+   241	    assert set(body) == PAGE_FIELDS, f"page envelope: {body!r}"
+   242	    assert (body["limit"], body["offset"]) == (limit, offset), f"limit/offset are not the request's: {body!r}"
+   243	    items = a.is_list(body, "items")
+   244	    assert len(items) <= limit, f"page of {len(items)} items exceeds limit={limit}"
+   245	    assert isinstance(body["total"], int), f"total: {body['total']!r}"
+   246	    return body
+   247	
+   248	
+   249	def walk(client: Api, path: str, *, limit: int, max_pages: int = 1000) -> list[dict[str, Any]]:
+   250	    """Every item of a list, page by page through offset, until offset reaches total (D-0018)."""
+   251	    items: list[dict[str, Any]] = []
+   252	    offset = 0
+   253	    for _ in range(max_pages):
+   254	        body = page(client, path, limit=limit, offset=offset)
+   255	        items.extend(body["items"])
+   256	        offset += limit
+   257	        if offset >= body["total"]:
+   258	            return items
+   259	        assert body["items"], f"empty page at offset {offset - limit} of total {body['total']}"
+   260	    msg = f"{path}: more than {max_pages} pages"
+   261	    raise AssertionError(msg)
+   262	"""The webhook side of the qa stand: what the receiver `qa-webhook-sink` got and the signature check of a delivery.
+   263	
+   264	Source of the contract: scratchpad-paymock-webhooks.md § Design «Вебхук на проводе», «Приёмник стенда» (S1 — code not
+   265	written yet). The signature is computed here from the stand secret with `hmac` alone, never through `kit.webhooks`:
+   266	the test must not share the implementation it checks.
+   267	
+   268	The stand values (receiver URL, secret, retry pauses) come from the anchor `x-paymock-merchant` of
+   269	qa/stand/compose.qa.yml, which qa-paymock and the runner share.
+   270	
+   271	The shop side (scratchpad-top-up-webhook § Design, 4.1): the tests of the shop's receiver sign events themselves with
+   272	the same stand secret (`x-shop-operator` repeats it for qa-shop) and post them to qa-shop directly; `event()` builds
+   273	the body in the form paymock sends (`EventOut`: {id, type, seq, created_at, data.object}).
+   274	"""
+   275	
+   276	from __future__ import annotations
+   277	
+   278	import base64
+   279	import hashlib
+   280	import hmac
+   281	import json
+   282	import time
+   283	import uuid
+   284	from typing import Any
+   285	
+   286	import httpx
+   287	
+   288	from qa.kit import assertions as a
+   289	from qa.kit.contract import env_required
+   290	from qa.kit.http import Api
+   291	from qa.support import paymock, shop
+   292	
+   293	SINK_URL_ENV = "QA_SERVICE_URL_QA_WEBHOOK_SINK"
+   294	SECRET_ENV = "PAYMOCK_MERCHANT_WEBHOOK_SECRET"  # noqa: S105 — the variable name, not a secret
+   295	RETRY_DELAYS_ENV = "PAYMOCK_WEBHOOK_RETRY_DELAYS_S"
+   296	
+   297	# Markers of merchant_reference the sink answers by (qa/stand/webhook_sink.py).
+   298	SINK_UNAVAILABLE = "sink503"
+   299	SINK_SLOW = "sinkslow"
+   300	
+   301	SIGNATURE_HEADER = "paymock-signature"
+   302	EVENT_ID_HEADER = "paymock-event-id"
+   303	
+   304	
+   305	def secret() -> str:
+   306	    return env_required(SECRET_ENV)
+   307	
+   308	
+   309	def retry_delays() -> list[int]:
+   310	    return [int(value) for value in json.loads(env_required(RETRY_DELAYS_ENV))]
+   311	
+   312	
+   313	def max_attempts() -> int:
+   314	    """The first attempt plus one per pause."""
+   315	    return len(retry_delays()) + 1
+   316	
+   317	
+   318	def received(event_id: Any) -> list[dict[str, Any]]:
+   319	    """What the sink got for one event, in arrival order; `raw` is the body as sent."""
+   320	    response = httpx.get(f"{env_required(SINK_URL_ENV)}/received", params={"event_id": str(event_id)}, timeout=10.0)
+   321	    items = a.status(response, 200)
+   322	    assert isinstance(items, list), f"sink /received: {items!r}"
+   323	    return [item | {"raw": base64.b64decode(item["body"])} for item in items]
+   324	
+   325	
+   326	def wait_received(event_id: Any, count: int, *, timeout: float) -> list[dict[str, Any]]:
+   327	    """Wait until the sink holds exactly `count` deliveries of the event (more is a failure at once)."""
+   328	
+   329	    def check() -> list[dict[str, Any]]:
+   330	        items = received(event_id)
+   331	        assert len(items) <= count, f"event {event_id}: {len(items)} deliveries, expected {count}"
+   332	        assert len(items) == count, f"event {event_id}: {len(items)} of {count} deliveries so far"
+   333	        return items
+   334	
+   335	    return a.eventually(check, timeout=timeout, interval=0.25)
+   336	
+   337	
+   338	def signature_parts(header: str) -> tuple[int, list[str]]:
+   339	    """`t=<unix seconds>,v1=<hex>[,v1=<hex>…]` -> (t, [v1 …]); anything else fails the test."""
+   340	    stamps: list[int] = []
+   341	    signatures: list[str] = []
+   342	    for part in header.split(","):
+   343	        name, sep, value = part.strip().partition("=")
+   344	        assert sep, f"signature part without '=': {part!r} in {header!r}"
+   345	        if name == "t":
+   346	            stamps.append(int(value))
+   347	        elif name == "v1":
+   348	            signatures.append(value)
+   349	    assert len(stamps) == 1, f"signature must carry one t: {header!r}"
+   350	    assert signatures, f"signature carries no v1: {header!r}"
+   351	    return stamps[0], signatures
+   352	
+   353	
+   354	def expected_signature(timestamp: int, raw: bytes) -> str:
+   355	    """HMAC-SHA256 with the stand secret over `f"{t}."` + the raw body, hex."""
+   356	    return hmac.new(secret().encode(), f"{timestamp}.".encode() + raw, hashlib.sha256).hexdigest()
+   357	
+   358	
+   359	def signed(item: dict[str, Any]) -> int:
+   360	    """The delivery carries a valid signature of its own raw body; returns its timestamp."""
+   361	    timestamp, signatures = signature_parts(item["headers"].get(SIGNATURE_HEADER, ""))
+   362	    assert expected_signature(timestamp, item["raw"]) in signatures, (
+   363	        f"no v1 matches HMAC-SHA256 of t={timestamp} over the raw body: {signatures!r}"
+   364	    )
+   365	    return timestamp
+   366	
+   367	
+   368	def only_event(stand_db: Any, payment_id: Any) -> dict[str, Any]:
+   369	    """The one event of a payment (a payment has one outcome)."""
+   370	    events = paymock.events_of(stand_db, payment_id)
+   371	    assert len(events) == 1, f"payment {payment_id}: events {events!r}"
+   372	    return events[0]
+   373	
+   374	
+   375	def deliveries_reaching(stand_db: Any, payment_id: Any, statuses: list[str], *, timeout: float) -> list[dict[str, Any]]:
+   376	    """The deliveries of the payment's events, oldest first, once their statuses are exactly `statuses`."""
+   377	
+   378	    def check() -> list[dict[str, Any]]:
+   379	        rows = paymock.deliveries_of(stand_db, payment_id)
+   380	        assert [row["status"] for row in rows] == statuses, f"payment {payment_id}: deliveries {rows!r}"
+   381	        return rows
+   382	
+   383	    return a.eventually(check, timeout=timeout, interval=0.25)
+   384	
+   385	
+   386	def sign(raw: bytes, *, timestamp: int | None = None, secret_value: str | None = None) -> str:
+   387	    """`Paymock-Signature` of `raw` stamped `timestamp` (now by default), with the stand secret unless another given."""
+   388	    stamp = int(time.time()) if timestamp is None else timestamp
+   389	    digest = hmac.new((secret_value or secret()).encode(), f"{stamp}.".encode() + raw, hashlib.sha256).hexdigest()
+   390	    return f"t={stamp},v1={digest}"
+   391	
+   392	
+   393	_EVENT_STATUS = {"payment.succeeded": "succeeded", "payment.failed": "failed", "payment.expired": "expired"}
+   394	
+   395	
+   396	def event(  # noqa: PLR0913
+   397	    event_type: str,
+   398	    *,
+   399	    reference: str,
+   400	    payment_id: uuid.UUID,
+   401	    amount: str = "25.50",
+   402	    currency: str = "USD",
+   403	    event_id: uuid.UUID | None = None,
+   404	) -> tuple[uuid.UUID, bytes]:
+   405	    """(event id, raw body) of an operator event about one payment, in the form paymock delivers (`EventOut`)."""
+   406	    eid = event_id or uuid.uuid4()
+   407	    now = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())
+   408	    failed = event_type == "payment.failed"
+   409	    body = {
+   410	        "id": str(eid),
+   411	        "type": event_type,
+   412	        "seq": 1,
+   413	        "created_at": now,
+   414	        "data": {
+   415	            "object": {
+   416	                "id": str(payment_id),
+   417	                "merchant_reference": reference,
+   418	                "amount": amount,
+   419	                "currency": currency,
+   420	                "status": _EVENT_STATUS.get(event_type, "succeeded"),
+   421	                "card_last4": "0002" if failed else "4242",
+   422	                "failure_code": "card_declined" if failed else None,
+   423	                "expires_at": now,
+   424	                "created_at": now,
+   425	                "updated_at": now,
+   426	            }
+   427	        },
+   428	    }
+   429	    return eid, json.dumps(body, separators=(",", ":")).encode()
+   430	
+   431	
+   432	def post_to_shop(api: Api, raw: bytes, signature: str | None) -> Any:
+   433	    """POST of a raw body to the shop's receiver, without a Bearer; the signature header only when given."""
+   434	    headers = {"Content-Type": "application/json"}
+   435	    if signature is not None:
+   436	        headers["Paymock-Signature"] = signature
+   437	    return api.anonymous().post(shop.OPERATOR_WEBHOOK, content=raw, headers=headers)
+   438	
+   439	
+   440	def only_delivery(stand_db: Any, payment_id: Any, status: str, *, timeout: float) -> dict[str, Any]:
+   441	    """The one delivery of the payment's events, once it has reached `status`."""
+   442	    return deliveries_reaching(stand_db, payment_id, [status], timeout=timeout)[0]
+   443	"""WebSocket client for the int and unit suites — the portable part of two projects' helpers (kit 3.2 scaffold).
+   444	
+   445	Only doing and looking — no assertions about the rule under test: what is expected lives in the test. The project owns
+   446	this file after /qa-install: protocol frames (resync, ping), its close codes and an in-process server go next to it.
+   447	
+   448	Requires `websockets` (sync API, 15+; checked on 17.2) in qa/requirements.txt — the project adds it: FastAPI images
+   449	usually have it through uvicorn[standard]. Rules and traps — rulebook/writing.md § Kit:
+   450	
+   451	- a live client against the uvicorn stand, never Starlette's TestClient: a session closed before it is accepted reaches
+   452	  a real client as HTTP 403 with no close code (`InvalidStatus`, `exc.response.status_code`), TestClient shows a code;
+   453	- `compression=None` (the default here) when a test checks buffers or frame sizes: permessage-deflate changes both;
+   454	- subscribe to what the session must see before it starts, or the first frames are gone;
+   455	- `connect()` only as `with connect(...)` (websockets 17.1+: DeprecationWarning otherwise) — `open_session` does that.
+   456	
+   457	    with open_session(ws_url(api_base, "/ws"), subprotocols=["token", jwt]) as s:
+   458	        s.until(lambda f: f.get("type") == "welcome")
+   459	        assert s.drain(1.0) == []                      # "nothing came" is only sayable over a time window
+   460	
+   461	    with pytest.raises(InvalidStatus) as refused:      # refused before accept: HTTP status, no close code
+   462	        with open_session(url):
+   463	            pass
+   464	    assert refused.value.response.status_code == 403
+   465	"""
+   466	
+   467	from __future__ import annotations
+   468	
+   469	import json
+   470	import socket
+   471	import time
+   472	from collections.abc import Callable, Generator, Sequence
+   473	from contextlib import contextmanager
+   474	from dataclasses import dataclass, field
+   475	from typing import Any
+   476	
+   477	from websockets.exceptions import ConnectionClosed
+   478	from websockets.sync.client import ClientConnection, connect
+   479	
+   480	Frame = Any
+   481	Decoder = Callable[[str | bytes], Frame]
+   482	
+   483	
+   484	def ws_url(base_url: str, path: str) -> str:
+   485	    """ws:// (wss://) URL of `path` on an http:// (https://) base."""
+   486	    return base_url.replace("http://", "ws://", 1).replace("https://", "wss://", 1).rstrip("/") + "/" + path.lstrip("/")
+   487	
+   488	
+   489	def free_port() -> int:
+   490	    """A loopback port nobody listens on now — for a server a unit test starts in its own process."""
+   491	    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+   492	        probe.bind(("127.0.0.1", 0))
+   493	        return int(probe.getsockname()[1])
+   494	
+   495	
+   496	# /proc/net/tcp `st` column (include/net/tcp_states.h)
+   497	TCP_STATES = {"01": "ESTABLISHED", "02": "SYN_SENT", "03": "SYN_RECV", "04": "FIN_WAIT1", "05": "FIN_WAIT2",
+   498	              "06": "TIME_WAIT", "07": "CLOSE", "08": "CLOSE_WAIT", "09": "LAST_ACK", "0A": "LISTEN", "0B": "CLOSING"}
+   499	
+   500	
+   501	def server_socket_state(server_port: int, client_port: int) -> str | None:
+   502	    """The kernel's state of the server's end of one IPv4 connection, None once the kernel has forgotten it.
+   503	
+   504	    For a server in this process: whether it still holds a connection the client reads nothing from is not visible
+   505	    through any frame, only in the kernel's table. Linux only.
+   506	    """
+   507	    with open("/proc/net/tcp", encoding="ascii") as table:
+   508	        for line in table.read().splitlines()[1:]:
+   509	            fields = line.split()
+   510	            local, remote = (int(fields[i].split(":")[1], 16) for i in (1, 2))
+   511	            if (local, remote) == (server_port, client_port):
+   512	                return TCP_STATES.get(fields[3], fields[3])
+   513	    return None
+   514	
+   515	
+   516	@dataclass(frozen=True)
+   517	class Closed:
+   518	    """How a session ended, as the client saw the close frame: no frame (code None) — the connection just dropped."""
+   519	
+   520	    code: int | None
+   521	    reason: str
+   522	
+   523	
+   524	def _closed(exc: ConnectionClosed) -> Closed:
+   525	    frame = exc.rcvd
+   526	    return Closed(code=None if frame is None else frame.code, reason="" if frame is None else frame.reason)
+   527	
+   528	
+   529	@dataclass
+   530	class Session:
+   531	    """One client connection. Frames are read in order and every one is kept — a test asserts on what it saw.
+   532	
+   533	    `frames[i]` arrived `at[i]` seconds after the session opened. The end of the session is kept in `closed`.
+   534	    """
+   535	
+   536	    conn: ClientConnection
+   537	    decode: Decoder = json.loads
+   538	    frames: list[Frame] = field(default_factory=list)
+   539	    at: list[float] = field(default_factory=list)
+   540	    closed: Closed | None = None
+   541	    opened_at: float = field(default_factory=time.monotonic)
+   542	
+   543	    def send(self, frame: Any) -> None:
+   544	        """A str or bytes goes as is, anything else as JSON."""
+   545	        self.conn.send(frame if isinstance(frame, (str, bytes)) else json.dumps(frame))
+   546	
+   547	    def next(self, timeout: float = 10.0) -> Frame:
+   548	        """The next frame; TimeoutError when none came in time. The end of the session is recorded, then surfaces as
+   549	        ConnectionClosed."""
+   550	        try:
+   551	            raw = self.conn.recv(timeout=timeout)
+   552	        except ConnectionClosed as exc:
+   553	            self.closed = _closed(exc)
+   554	            raise
+   555	        frame = self.decode(raw)
+   556	        self.frames.append(frame)
+   557	        self.at.append(time.monotonic() - self.opened_at)
+   558	        return frame
+   559	
+   560	    def until(self, predicate: Callable[[Frame], bool], timeout: float = 20.0) -> Frame:
+   561	        """Read until a frame matches. Not seeing it in time is a failure, with the last frames seen on the way."""
+   562	        deadline = time.monotonic() + timeout
+   563	        while True:
+   564	            left = deadline - time.monotonic()
+   565	            if left <= 0:
+   566	                raise AssertionError(f"no matching frame within {timeout}s; saw {self.frames[-20:]!r}")
+   567	            try:
+   568	                frame = self.next(timeout=left)
+   569	            except TimeoutError:
+   570	                continue
+   571	            if predicate(frame):
+   572	                return frame
+   573	
+   574	    def drain(self, seconds: float) -> list[Frame]:
+   575	        """Everything that arrives within `seconds` — the only way to say "nothing came"."""
+   576	        got: list[Frame] = []
+   577	        deadline = time.monotonic() + seconds
+   578	        while (left := deadline - time.monotonic()) > 0:
+   579	            try:
+   580	                got.append(self.next(timeout=left))
+   581	            except TimeoutError:
+   582	                break
+   583	        return got
+   584	
+   585	    def wait_closed(self, timeout: float = 20.0) -> Closed:
+   586	        """Read until the server closes the session; the frames before the close are kept."""
+   587	        deadline = time.monotonic() + timeout
+   588	        while self.closed is None:
+   589	            left = deadline - time.monotonic()
+   590	            if left <= 0:
+   591	                raise AssertionError(f"session still open after {timeout}s; saw {self.frames[-20:]!r}")
+   592	            try:
+   593	                self.next(timeout=left)
+   594	            except (TimeoutError, ConnectionClosed):
+   595	                continue
+   596	        return self.closed
+   597	
+   598	
+   599	@contextmanager
+   600	def open_session(url: str, *, subprotocols: Sequence[str] | None = None, headers: dict[str, str] | None = None,
+   601	                 compression: str | None = None, decode: Decoder = json.loads, open_timeout: float = 15,
+   602	                 close_timeout: float = 5, **options: Any) -> Generator[Session, None, None]:
+   603	    """A session as a client opens it: the auth goes where the project's api_contract puts it — a subprotocol
+   604	    (`["token", jwt]`) or a header. A refusal before accept raises `InvalidStatus` here, not inside the block.
+   605	    `options` go to `websockets.sync.client.connect` as they are."""
+   606	    with connect(url, subprotocols=subprotocols, additional_headers=headers, compression=compression,
+   607	                 open_timeout=open_timeout, close_timeout=close_timeout, **options) as conn:
+   608	        yield Session(conn, decode=decode)

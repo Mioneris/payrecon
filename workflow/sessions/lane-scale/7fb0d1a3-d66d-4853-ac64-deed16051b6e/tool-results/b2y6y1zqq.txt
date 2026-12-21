@@ -1,0 +1,864 @@
+=== services/shop/src/shop/__main__.py
+     1	"""Process entrypoint: ``python -m shop <role>``. One image, the role picks what the process runs."""
+     2	
+     3	import sys
+     4	from enum import StrEnum
+     5	
+     6	import uvicorn
+     7	
+     8	from kit.logging import configure_logging
+     9	from kit.messaging.process import run_until_signal
+    10	from shop.bootstrap import processes
+    11	from shop.bootstrap.container import SERVICE
+    12	from shop.bootstrap.http import create_app
+    13	from shop.bootstrap.settings import load_api_settings, load_scheduler_settings, load_settings, load_worker_settings
+    14	
+    15	
+    16	class Role(StrEnum):
+    17	    API = "api"
+    18	    WORKER = "worker"
+    19	    SCHEDULER = "scheduler"
+    20	
+    21	
+    22	def main(argv: list[str]) -> None:
+    23	    role = Role(argv[1]) if len(argv) > 1 else Role.API
+    24	    settings = load_settings()
+    25	    configure_logging(service=f"{SERVICE}-{role}", level=settings.logging.level)
+    26	    match role:
+    27	        case Role.API:
+    28	            api = load_api_settings()
+    29	            uvicorn.run(
+    30	                create_app(settings, api),
+    31	                host=api.http.host,
+    32	                port=api.http.port,
+    33	                timeout_keep_alive=api.http.keep_alive_s,
+    34	                log_config=None,
+    35	                access_log=False,
+    36	            )
+    37	        case Role.WORKER:
+    38	            run_until_signal(processes.worker(settings, load_worker_settings()))
+    39	        case Role.SCHEDULER:
+    40	            run_until_signal(processes.scheduler(load_scheduler_settings()))
+    41	
+    42	
+    43	if __name__ == "__main__":
+    44	    main(sys.argv)
+=== services/paymock/src/paymock/__main__.py
+     1	"""Process entrypoint: ``python -m paymock <role>``. One image, the role picks what the process runs."""
+     2	
+     3	import sys
+     4	from enum import StrEnum
+     5	
+     6	import uvicorn
+     7	
+     8	from kit.logging import configure_logging
+     9	from kit.messaging.process import run_until_signal
+    10	from kit.settings import NatsSettings, from_env
+    11	from paymock.bootstrap import processes
+    12	from paymock.bootstrap.container import SERVICE
+    13	from paymock.bootstrap.http import create_app
+    14	from paymock.bootstrap.settings import load_api_settings, load_settings, load_worker_settings
+    15	
+    16	
+    17	class Role(StrEnum):
+    18	    API = "api"
+    19	    WORKER = "worker"
+    20	    SCHEDULER = "scheduler"
+    21	
+    22	
+    23	def main(argv: list[str]) -> None:
+    24	    role = Role(argv[1]) if len(argv) > 1 else Role.API
+    25	    settings = load_settings()
+    26	    configure_logging(service=f"{SERVICE}-{role}", level=settings.logging.level)
+    27	    match role:
+    28	        case Role.API:
+    29	            api = load_api_settings()
+    30	            uvicorn.run(
+    31	                create_app(settings, api),
+    32	                host=api.http.host,
+    33	                port=api.http.port,
+    34	                timeout_keep_alive=api.http.keep_alive_s,
+    35	                log_config=None,
+    36	                access_log=False,
+    37	            )
+    38	        case Role.WORKER:
+    39	            run_until_signal(processes.worker(settings, load_worker_settings()))
+    40	        case Role.SCHEDULER:
+    41	            run_until_signal(processes.scheduler(from_env(NatsSettings)))
+    42	
+    43	
+    44	if __name__ == "__main__":
+    45	    main(sys.argv)
+=== services/shop/src/shop/bootstrap/settings.py
+     1	"""Process settings, composed from kit sections that read the platform environment convention.
+     2	
+     3	``Settings`` is what every role reads. A role reads the rest itself when it starts — the API its ``ApiSettings``, the
+     4	worker its ``WorkerSettings``, the scheduler its ``SchedulerSettings`` — so no process depends on variables it never
+     5	uses.
+     6	"""
+     7	
+     8	from dataclasses import dataclass
+     9	from datetime import timedelta
+    10	
+    11	from pydantic import AnyHttpUrl, Field, SecretStr
+    12	from pydantic_settings import BaseSettings, SettingsConfigDict
+    13	
+    14	from kit.settings import HttpSettings, LoggingSettings, NatsSettings, PostgresSettings, from_env
+    15	from shop.application.use_cases.reconciliation import ReconciliationPolicy
+    16	
+    17	
+    18	class DemoAuthSettings(BaseSettings):
+    19	    """Tokens of the demo sign-in. The signing key is not a setting: the API generates it in memory (D-0013).
+    20	
+    21	    Every field has a default, so a clean clone starts without an environment.
+    22	    """
+    23	
+    24	    model_config = SettingsConfigDict(env_prefix="DEMO_AUTH_", extra="ignore")
+    25	
+    26	    issuer: str = "payrecon-shop"
+    27	    audience: str = "payrecon-shop"
+    28	    token_ttl_s: int = Field(default=86_400, ge=1)
+    29	    leeway_s: int = Field(default=10, ge=0)
+    30	
+    31	
+    32	class OperatorSettings(BaseSettings):
+    33	    """The payment operator the shop is a merchant of (paymock): where it is and the shop's key.
+    34	
+    35	    No defaults: the key is the operator's and the dev compose sets it. Timeouts are an assumption (as paymock's
+    36	    delivery, B8), not checked with a source.
+    37	    """
+    38	
+    39	    model_config = SettingsConfigDict(env_prefix="OPERATOR_", extra="ignore")
+    40	
+    41	    api_url: AnyHttpUrl
+    42	    api_key: SecretStr = Field(min_length=1)
+    43	    timeout_s: float = Field(default=5.0, gt=0)
+    44	    connect_timeout_s: float = Field(default=2.0, gt=0)
+    45	
+    46	
+    47	class OperatorWebhookSettings(BaseSettings):
+    48	    """The secret the operator signs its webhook with: only the role that receives it reads it."""
+    49	
+    50	    model_config = SettingsConfigDict(env_prefix="OPERATOR_", extra="ignore")
+    51	
+    52	    webhook_secret: SecretStr = Field(min_length=16)
+    53	
+    54	
+    55	class PanelSettings(BaseSettings):
+    56	    """The key of the shop's panel (D-0033): a Bearer secret, as paymock's merchant key. The dev compose sets it."""
+    57	
+    58	    model_config = SettingsConfigDict(env_prefix="SHOP_PANEL_", extra="ignore")
+    59	
+    60	    key: SecretStr = Field(min_length=16)
+    61	
+    62	
+    63	class ReconciliationSettings(BaseSettings):
+    64	    """How the reconciliation reads the operator's feed (B8: assumptions with numbers, not checked with a source).
+    65	
+    66	    A minute between scheduled runs closes a lost webhook within about 70 s; ten seconds of grace let a live delivery
+    67	    (paymock's dispatcher, 1 s, and its first attempt, up to 7 s) credit by itself. The overlap is one page; ten pages
+    68	    bound a run, as paymock's dispatcher bounds its batches; the lease outlives ten pages at the operator's timeout.
+    69	    The qa stand narrows the interval and the grace.
+    70	    """
+    71	
+    72	    model_config = SettingsConfigDict(env_prefix="SHOP_RECONCILIATION_", extra="ignore")
+    73	
+    74	    interval_s: int = Field(default=60, ge=1)
+    75	    grace_s: int = Field(default=10, ge=0)
+    76	    overlap: int = Field(default=100, ge=0)
+    77	    page_size: int = Field(default=100, ge=1, le=100)
+    78	    max_pages: int = Field(default=10, ge=1)
+    79	    lease_s: int = Field(default=300, ge=1)
+    80	
+    81	    def policy(self) -> ReconciliationPolicy:
+    82	        return ReconciliationPolicy(
+    83	            grace=timedelta(seconds=self.grace_s),
+    84	            overlap=self.overlap,
+    85	            page_size=self.page_size,
+    86	            max_pages=self.max_pages,
+    87	            lease=timedelta(seconds=self.lease_s),
+    88	        )
+    89	
+    90	
+    91	class InboxSettings(BaseSettings):
+    92	    """Purge of the inbox marks (D-0030): the kit's defaults for a consumer, every five minutes."""
+    93	
+    94	    model_config = SettingsConfigDict(env_prefix="SHOP_INBOX_", extra="ignore")
+    95	
+    96	    retention_days: int = Field(default=14, ge=1)
+    97	    purge_batch: int = Field(default=1000, ge=1)
+    98	    purge_interval_s: int = Field(default=300, ge=1)
+    99	
+   100	
+   101	@dataclass(frozen=True, slots=True)
+   102	class Settings:
+   103	    """Every role: the database and logging."""
+   104	
+   105	    postgres: PostgresSettings
+   106	    logging: LoggingSettings
+   107	
+   108	
+   109	@dataclass(frozen=True, slots=True)
+   110	class ApiSettings:
+   111	    """The API role only: the listener, the demo sign-in, the operator and its webhook, the panel and its runs."""
+   112	
+   113	    http: HttpSettings
+   114	    demo_auth: DemoAuthSettings
+   115	    operator: OperatorSettings
+   116	    operator_webhook: OperatorWebhookSettings
+   117	    panel: PanelSettings
+   118	    reconciliation: ReconciliationSettings
+   119	
+   120	
+   121	@dataclass(frozen=True, slots=True)
+   122	class WorkerSettings:
+   123	    """The worker role only: the task stream, the operator's feed, the scheduled runs and the purge."""
+   124	
+   125	    nats: NatsSettings
+   126	    operator: OperatorSettings
+   127	    reconciliation: ReconciliationSettings
+   128	    inbox: InboxSettings
+   129	
+   130	
+   131	@dataclass(frozen=True, slots=True)
+   132	class SchedulerSettings:
+   133	    """The scheduler role only: the task stream and the intervals it kicks the tasks by."""
+   134	
+   135	    nats: NatsSettings
+   136	    reconciliation: ReconciliationSettings
+   137	    inbox: InboxSettings
+   138	
+   139	
+   140	def load_settings() -> Settings:
+   141	    return Settings(postgres=from_env(PostgresSettings), logging=from_env(LoggingSettings))
+   142	
+   143	
+   144	def load_api_settings() -> ApiSettings:
+   145	    return ApiSettings(
+   146	        http=from_env(HttpSettings),
+   147	        demo_auth=from_env(DemoAuthSettings),
+   148	        operator=from_env(OperatorSettings),
+   149	        operator_webhook=from_env(OperatorWebhookSettings),
+   150	        panel=from_env(PanelSettings),
+   151	        reconciliation=from_env(ReconciliationSettings),
+   152	    )
+   153	
+   154	
+   155	def load_worker_settings() -> WorkerSettings:
+   156	    return WorkerSettings(
+   157	        nats=from_env(NatsSettings),
+   158	        operator=from_env(OperatorSettings),
+   159	        reconciliation=from_env(ReconciliationSettings),
+   160	        inbox=from_env(InboxSettings),
+   161	    )
+   162	
+   163	
+   164	def load_scheduler_settings() -> SchedulerSettings:
+   165	    return SchedulerSettings(
+   166	        nats=from_env(NatsSettings), reconciliation=from_env(ReconciliationSettings), inbox=from_env(InboxSettings)
+   167	    )
+=== services/shop/src/shop/bootstrap/providers.py
+     1	"""dishka providers of the service."""
+     2	
+     3	import uuid
+     4	from collections.abc import AsyncIterator
+     5	from dataclasses import dataclass
+     6	from datetime import timedelta
+     7	
+     8	import httpx2
+     9	from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    10	from dishka import (
+    11	    Provider,
+    12	    Scope,
+    13	    provide,  # pyright: ignore[reportUnknownVariableType] - dishka overloads leave classmethod generics unknown
+    14	)
+    15	from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+    16	
+    17	from kit.auth.authenticator import Authenticator
+    18	from kit.auth.revocation import NoRevocations, RevocationList
+    19	from kit.auth.tokens import TokenIssuer, TokenVerifier
+    20	from kit.http.client import create_http_client
+    21	from kit.ids import Clock
+    22	from shop.application.ports import (
+    23	    AccessTokens,
+    24	    AccountQueries,
+    25	    AccountRepository,
+    26	    CustomerQueries,
+    27	    InboxMarks,
+    28	    LedgerQueries,
+    29	    LedgerRepository,
+    30	    OrderQueries,
+    31	    OrderRepository,
+    32	    PanelAccess,
+    33	    PaymentOperator,
+    34	    ProductQueries,
+    35	    ProductRepository,
+    36	    ReconciliationCursor,
+    37	    ReconciliationItems,
+    38	    ReconciliationQueries,
+    39	    ReconciliationRunRepository,
+    40	    TopUpQueries,
+    41	    TopUpRepository,
+    42	    WebhookJournal,
+    43	)
+    44	from shop.application.use_cases.commands import (
+    45	    CreateTopUp,
+    46	    DemoLogin,
+    47	    PayOrder,
+    48	    PlaceOrder,
+    49	    ReceiveOperatorWebhook,
+    50	    SettleTopUp,
+    51	)
+    52	from shop.application.use_cases.queries import (
+    53	    GetAccount,
+    54	    GetOrder,
+    55	    GetReconciliationRun,
+    56	    GetTopUp,
+    57	    ListDemoCustomers,
+    58	    ListLedgerEntries,
+    59	    ListOrders,
+    60	    ListProducts,
+    61	    ListReconciliationItems,
+    62	    ListReconciliationRuns,
+    63	    ListTopUps,
+    64	)
+    65	from shop.application.use_cases.reconciliation import (
+    66	    PurgeInboxMarks,
+    67	    ReconcilePayments,
+    68	    ReconciliationPolicy,
+    69	    StartReconciliation,
+    70	)
+    71	from shop.bootstrap.settings import (
+    72	    DemoAuthSettings,
+    73	    InboxSettings,
+    74	    OperatorSettings,
+    75	    OperatorWebhookSettings,
+    76	    PanelSettings,
+    77	    ReconciliationSettings,
+    78	)
+    79	from shop.infrastructure.inbox import SqlInboxMarks
+    80	from shop.infrastructure.operator import PaymockOperator
+    81	from shop.infrastructure.queries import (
+    82	    SqlAccountQueries,
+    83	    SqlCustomerQueries,
+    84	    SqlLedgerQueries,
+    85	    SqlOrderQueries,
+    86	    SqlProductQueries,
+    87	    SqlReconciliationQueries,
+    88	    SqlTopUpQueries,
+    89	)
+    90	from shop.infrastructure.repositories import (
+    91	    SqlAccountRepository,
+    92	    SqlLedgerRepository,
+    93	    SqlOrderRepository,
+    94	    SqlProductRepository,
+    95	    SqlReconciliationCursor,
+    96	    SqlReconciliationItems,
+    97	    SqlReconciliationRunRepository,
+    98	    SqlTopUpRepository,
+    99	    SqlWebhookJournal,
+   100	)
+   101	from shop.infrastructure.tokens import KitAccessTokens
+   102	from shop.presentation.http.panel import BearerPanelKey, PanelCredentials
+   103	
+   104	
+   105	@dataclass(frozen=True, slots=True)
+   106	class SigningKey:
+   107	    kid: str
+   108	    private_key: Ed25519PrivateKey
+   109	
+   110	
+   111	class DemoAuthProvider(Provider):
+   112	    """Signing and checking the demo sign-in's tokens with one key that lives only in this process (D-0013).
+   113	
+   114	    The key is made once per process, so a restart of the API refuses every token issued before it (``kid``
+   115	    unknown): the client signs in again. That also means one API replica. Nothing revokes a token: it stands until
+   116	    it expires.
+   117	    """
+   118	
+   119	    scope = Scope.APP
+   120	
+   121	    def __init__(self, settings: DemoAuthSettings) -> None:
+   122	        super().__init__()
+   123	        self._settings = settings
+   124	
+   125	    @provide
+   126	    def signing_key(self) -> SigningKey:
+   127	        return SigningKey(kid=uuid.uuid4().hex, private_key=Ed25519PrivateKey.generate())
+   128	
+   129	    @provide
+   130	    def issuer(self, key: SigningKey) -> TokenIssuer:
+   131	        return TokenIssuer(key.private_key, kid=key.kid, issuer=self._settings.issuer, audience=self._settings.audience)
+   132	
+   133	    @provide
+   134	    def verifier(self, key: SigningKey) -> TokenVerifier:
+   135	        return TokenVerifier(
+   136	            {key.kid: key.private_key.public_key()},
+   137	            issuer=self._settings.issuer,
+   138	            audience=self._settings.audience,
+   139	            leeway=timedelta(seconds=self._settings.leeway_s),
+   140	        )
+   141	
+   142	    @provide
+   143	    def access_tokens(self, issuer: TokenIssuer, clock: Clock) -> AccessTokens:
+   144	        return KitAccessTokens(issuer, clock, ttl=timedelta(seconds=self._settings.token_ttl_s))
+   145	
+   146	    revocations = provide(NoRevocations, provides=RevocationList)
+   147	    authenticator = provide(Authenticator)
+   148	
+   149	
+   150	class OperatorProvider(Provider):
+   151	    """The payment operator: one HTTP client for the life of the process, closed with the container.
+   152	
+   153	    ``webhook`` is the secret of the operator's webhook, given only to the role that receives it.
+   154	    """
+   155	
+   156	    scope = Scope.APP
+   157	
+   158	    def __init__(self, settings: OperatorSettings, service: str, webhook: OperatorWebhookSettings | None) -> None:
+   159	        super().__init__()
+   160	        self._settings = settings
+   161	        self._service = service
+   162	        self._webhook = webhook
+   163	
+   164	    @provide
+   165	    async def http_client(self) -> AsyncIterator[httpx2.AsyncClient]:
+   166	        client = create_http_client(
+   167	            service=self._service,
+   168	            timeout_s=self._settings.timeout_s,
+   169	            connect_timeout_s=self._settings.connect_timeout_s,
+   170	        )
+   171	        try:
+   172	            yield client
+   173	        finally:
+   174	            await client.aclose()
+   175	
+   176	    @provide
+   177	    def operator(self, client: httpx2.AsyncClient, clock: Clock) -> PaymentOperator:
+   178	        return PaymockOperator(
+   179	            client=client,
+   180	            base_url=str(self._settings.api_url),
+   181	            api_key=self._settings.api_key.get_secret_value(),
+   182	            webhook_secret=self._webhook.webhook_secret.get_secret_value() if self._webhook is not None else None,
+   183	            clock=clock,
+   184	        )
+   185	
+   186	
+   187	class PersistenceProvider(Provider):
+   188	    scope = Scope.REQUEST
+   189	
+   190	    products = provide(SqlProductRepository, provides=ProductRepository)
+   191	    orders = provide(SqlOrderRepository, provides=OrderRepository)
+   192	    accounts = provide(SqlAccountRepository, provides=AccountRepository)
+   193	    ledger = provide(SqlLedgerRepository, provides=LedgerRepository)
+   194	    order_queries = provide(SqlOrderQueries, provides=OrderQueries)
+   195	    product_queries = provide(SqlProductQueries, provides=ProductQueries)
+   196	    customer_queries = provide(SqlCustomerQueries, provides=CustomerQueries)
+   197	    account_queries = provide(SqlAccountQueries, provides=AccountQueries)
+   198	    ledger_queries = provide(SqlLedgerQueries, provides=LedgerQueries)
+   199	    top_ups = provide(SqlTopUpRepository, provides=TopUpRepository)
+   200	    top_up_queries = provide(SqlTopUpQueries, provides=TopUpQueries)
+   201	    webhook_journal = provide(SqlWebhookJournal, provides=WebhookJournal)
+   202	    reconciliation_runs = provide(SqlReconciliationRunRepository, provides=ReconciliationRunRepository)
+   203	    reconciliation_cursor = provide(SqlReconciliationCursor, provides=ReconciliationCursor)
+   204	    reconciliation_items = provide(SqlReconciliationItems, provides=ReconciliationItems)
+   205	    reconciliation_queries = provide(SqlReconciliationQueries, provides=ReconciliationQueries)
+   206	
+   207	
+   208	class SettlementProvider(Provider):
+   209	    """The settlement of the operator's reports and the reconciliation, shared by the roles.
+   210	
+   211	    The API (the webhook, the panel's button) and the worker (the schedule) run the same steps (I4, D-0004).
+   212	    """
+   213	
+   214	    scope = Scope.REQUEST
+   215	
+   216	    def __init__(self, settings: ReconciliationSettings) -> None:
+   217	        super().__init__()
+   218	        self._settings = settings
+   219	
+   220	    @provide(scope=Scope.APP)
+   221	    def policy(self) -> ReconciliationPolicy:
+   222	        return self._settings.policy()
+   223	
+   224	    settle_top_up = provide(SettleTopUp)
+   225	    reconcile_payments = provide(ReconcilePayments)
+   226	
+   227	
+   228	class HttpPanelProvider(Provider):
+   229	    """The shop's panel: its key in the request against the one configured (D-0033)."""
+   230	
+   231	    def __init__(self, settings: PanelSettings) -> None:
+   232	        super().__init__()
+   233	        self._settings = settings
+   234	
+   235	    @provide(scope=Scope.APP)
+   236	    def credentials(self) -> PanelCredentials:
+   237	        return PanelCredentials.of(self._settings.key.get_secret_value())
+   238	
+   239	    access = provide(BearerPanelKey, scope=Scope.REQUEST, provides=PanelAccess)
+   240	
+   241	
+   242	class HttpUseCasesProvider(Provider):
+   243	    """Use cases of HTTP entries.
+   244	
+   245	    Those of a customer read the actor from ``CurrentPrincipal``, those of the panel check ``PanelAccess``.
+   246	    ``SettleTopUp`` and ``ReconcilePayments`` are steps, not entries (``SettlementProvider``).
+   247	    """
+   248	
+   249	    scope = Scope.REQUEST
+   250	
+   251	    demo_login = provide(DemoLogin)
+   252	    list_demo_customers = provide(ListDemoCustomers)
+   253	    list_products = provide(ListProducts)
+   254	    place_order = provide(PlaceOrder)
+   255	    get_order = provide(GetOrder)
+   256	    list_orders = provide(ListOrders)
+   257	    pay_order = provide(PayOrder)
+   258	    get_account = provide(GetAccount)
+   259	    list_ledger_entries = provide(ListLedgerEntries)
+   260	    create_top_up = provide(CreateTopUp)
+   261	    get_top_up = provide(GetTopUp)
+   262	    list_top_ups = provide(ListTopUps)
+   263	    receive_operator_webhook = provide(ReceiveOperatorWebhook)
+   264	    start_reconciliation = provide(StartReconciliation)
+   265	    list_reconciliation_runs = provide(ListReconciliationRuns)
+   266	    get_reconciliation_run = provide(GetReconciliationRun)
+   267	    list_reconciliation_items = provide(ListReconciliationItems)
+   268	
+   269	
+   270	class WorkerProvider(Provider):
+   271	    """The worker's actions: the scheduled reconciliation runs through ``SettlementProvider``; the purge is here."""
+   272	
+   273	    scope = Scope.REQUEST
+   274	
+   275	    def __init__(self, inbox: InboxSettings) -> None:
+   276	        super().__init__()
+   277	        self._inbox = inbox
+   278	
+   279	    @provide(scope=Scope.APP)
+   280	    def inbox_marks(self, sessions: async_sessionmaker[AsyncSession]) -> InboxMarks:
+   281	        return SqlInboxMarks(sessions)
+   282	
+   283	    @provide
+   284	    def purge_inbox_marks(self, marks: InboxMarks) -> PurgeInboxMarks:
+   285	        return PurgeInboxMarks(
+   286	            marks, retention=timedelta(days=self._inbox.retention_days), batch=self._inbox.purge_batch
+   287	        )
+=== services/shop/src/shop/bootstrap/http.py
+     1	"""HTTP application of the service."""
+     2	
+     3	from collections.abc import AsyncGenerator, Sequence
+     4	from contextlib import asynccontextmanager
+     5	
+     6	from dishka.integrations.fastapi import setup_dishka
+     7	from fastapi import FastAPI
+     8	
+     9	from kit.db.readiness import DatabaseReadiness
+    10	from kit.http.app import create_http_app
+    11	from kit.http.health import ReadinessCheck
+    12	from shop.bootstrap.container import API_PREFIX, SERVICE, http_container
+    13	from shop.bootstrap.settings import ApiSettings, Settings
+    14	from shop.presentation.http import account, demo, orders, products, reconciliation, top_ups, webhooks
+    15	
+    16	
+    17	def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
+    18	    container = http_container(settings, api)
+    19	
+    20	    @asynccontextmanager
+    21	    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    22	        try:
+    23	            yield
+    24	        finally:
+    25	            await container.close()
+    26	
+    27	    async def readiness() -> Sequence[ReadinessCheck]:
+    28	        return [await container.get(DatabaseReadiness)]
+    29	
+    30	    app = create_http_app(
+    31	        title=SERVICE,
+    32	        version="0.1.0",
+    33	        path_prefix=API_PREFIX,
+    34	        http=api.http,
+    35	        readiness=readiness,
+    36	        lifespan=lifespan,
+    37	    )
+    38	    routers = (
+    39	        demo.router,
+    40	        products.router,
+    41	        orders.router,
+    42	        account.router,
+    43	        top_ups.router,
+    44	        webhooks.router,
+    45	        reconciliation.router,
+    46	    )
+    47	    for router in routers:
+    48	        app.include_router(router, prefix=f"{API_PREFIX}/v1")
+    49	    setup_dishka(container, app)
+    50	    return app
+=== services/paymock/src/paymock/bootstrap/http.py
+     1	"""HTTP application of the service."""
+     2	
+     3	from collections.abc import AsyncGenerator, Sequence
+     4	from contextlib import asynccontextmanager
+     5	
+     6	from dishka.integrations.fastapi import setup_dishka
+     7	from fastapi import FastAPI
+     8	
+     9	from kit.db.readiness import DatabaseReadiness
+    10	from kit.http.app import create_http_app
+    11	from kit.http.health import ReadinessCheck
+    12	from paymock.bootstrap.container import API_PREFIX, SERVICE, http_container
+    13	from paymock.bootstrap.settings import ApiSettings, Settings
+    14	from paymock.presentation.http import deliveries, events, faults, payments
+    15	
+    16	
+    17	def create_app(settings: Settings, api: ApiSettings) -> FastAPI:
+    18	    container = http_container(settings, api)
+    19	
+    20	    @asynccontextmanager
+    21	    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+    22	        try:
+    23	            yield
+    24	        finally:
+    25	            await container.close()
+    26	
+    27	    async def readiness() -> Sequence[ReadinessCheck]:
+    28	        return [await container.get(DatabaseReadiness)]
+    29	
+    30	    app = create_http_app(
+    31	        title=SERVICE,
+    32	        version="0.1.0",
+    33	        path_prefix=API_PREFIX,
+    34	        http=api.http,
+    35	        readiness=readiness,
+    36	        lifespan=lifespan,
+    37	    )
+    38	    for router in (payments.router, events.router, faults.router, deliveries.router):
+    39	        app.include_router(router, prefix=f"{API_PREFIX}/v1")
+    40	    setup_dishka(container, app)
+    41	    return app
+=== packages/kit/src/kit/http/app.py
+     1	"""FastAPI application factory with the kit's edge already installed.
+     2	
+     3	A service adds its routers and dishka container; everything a client or a probe observes on every route
+     4	(error contract, ids, health, CORS, load shedding, the body limit) is identical across services.
+     5	
+     6	Every service lives under its own prefix on the shared host: ``/api/<svc>``. The gateway forwards the path unchanged
+     7	(an HTTPRoute ``PathPrefix`` match without a rewrite filter), so the service serves the prefix itself: health,
+     8	readiness and the OpenAPI schema sit under it here, and versioned routers are mounted under ``<prefix>/v1`` by the
+     9	service. An explicit router prefix is used rather than ``root_path``, whose meaning is "a proxy stripped this".
+    10	"""
+    11	
+    12	import re
+    13	from typing import Final
+    14	
+    15	from fastapi import FastAPI
+    16	from starlette.middleware.cors import CORSMiddleware
+    17	from starlette.types import Lifespan
+    18	
+    19	from kit.http.errors import install_error_handlers
+    20	from kit.http.health import ReadinessChecks, health_router
+    21	from kit.http.middleware import (
+    22	    BodyLimitMiddleware,
+    23	    CorrelationMiddleware,
+    24	    OverloadMiddleware,
+    25	    UnhandledErrorMiddleware,
+    26	)
+    27	from kit.settings import HttpSettings
+    28	
+    29	_PREFIX: Final = re.compile(r"^(/[a-z0-9][a-z0-9-]*)+$")
+    30	
+    31	
+    32	def create_http_app(  # noqa: PLR0913 - keyword-only: every argument is named at the call site
+    33	    *,
+    34	    title: str,
+    35	    version: str,
+    36	    path_prefix: str,
+    37	    http: HttpSettings,
+    38	    readiness: ReadinessChecks,
+    39	    lifespan: Lifespan[FastAPI] | None = None,
+    40	) -> FastAPI:
+    41	    if not _PREFIX.fullmatch(path_prefix):
+    42	        msg = f"path prefix must look like /api/<service>, got {path_prefix!r}"
+    43	        raise ValueError(msg)
+    44	    app = FastAPI(
+    45	        title=title,
+    46	        version=version,
+    47	        lifespan=lifespan,
+    48	        debug=False,
+    49	        openapi_url=f"{path_prefix}/openapi.json",
+    50	        docs_url=f"{path_prefix}/docs",
+    51	        redoc_url=None,
+    52	    )
+    53	    install_error_handlers(app)
+    54	    app.include_router(health_router(readiness), prefix=path_prefix)
+    55	    # Added last = outermost. The body limit is added first, inside the ids and CORS layers: the refusal it answers
+    56	    # itself, by the declared length, carries their headers like any other answer.
+    57	    app.add_middleware(BodyLimitMiddleware, max_body_bytes=http.max_body_bytes)
+    58	    # Ids are bound outside the 500 handler, so its error line carries them.
+    59	    app.add_middleware(UnhandledErrorMiddleware)
+    60	    # Inside CORS so a refusal carries CORS headers and the browser lets the client read it; outside the 500 handler
+    61	    # so a request it has abandoned is cancelled, not turned into a 500.
+    62	    app.add_middleware(
+    63	        OverloadMiddleware,
+    64	        max_in_flight=http.max_in_flight,
+    65	        read_timeout_s=http.read_timeout_s,
+    66	        exempt_paths=(f"{path_prefix}/health", f"{path_prefix}/ready"),
+    67	    )
+    68	    if http.cors_origins:
+    69	        app.add_middleware(
+    70	            CORSMiddleware,
+    71	            allow_origins=http.cors_origins,
+    72	            allow_credentials=True,
+    73	            allow_methods=["*"],
+    74	            allow_headers=["*"],
+    75	            expose_headers=["x-request-id", "x-correlation-id"],
+    76	        )
+    77	    app.add_middleware(CorrelationMiddleware)
+    78	    return app
+=== packages/kit/src/kit/settings.py
+     1	"""Settings sections shared by services, read from the platform's environment convention.
+     2	
+     3	The deploy chart (``charts/microservice``, helper ``ms.datastoreEnv``) hands every service the same flat variables:
+     4	``POSTGRES_HOST/PORT/USER/PASSWORD/DB``, ``REDIS_HOST/PORT/DB``, ``NATS_HOST/PORT``. Each section here is its own
+     5	``BaseSettings`` with that prefix, so the names match the chart exactly and no service invents its own spelling.
+     6	
+     7	A service composes the sections it needs explicitly in bootstrap::
+     8	
+     9	    @dataclass(frozen=True, slots=True)
+    10	    class Settings:
+    11	        postgres: PostgresSettings
+    12	        redis: RedisSettings
+    13	
+    14	    def load_settings() -> Settings:
+    15	        return Settings(postgres=from_env(PostgresSettings), redis=from_env(RedisSettings))
+    16	
+    17	A field without a default is required: the process refuses to start instead of running with a guessed value.
+    18	Secrets are ``SecretStr``. Unknown variables are ignored: the pod environment is shared by many concerns.
+    19	"""
+    20	
+    21	from datetime import timedelta
+    22	from typing import Annotated, Literal
+    23	
+    24	from pydantic import BeforeValidator, Field, SecretStr
+    25	from pydantic_settings import BaseSettings, SettingsConfigDict
+    26	
+    27	
+    28	def _seconds(value: object) -> object:
+    29	    # The environment is text: "900" is read as 900 seconds, which pydantic's own timedelta parsing refuses.
+    30	    return timedelta(seconds=int(value)) if isinstance(value, str | int) else value
+    31	
+    32	
+    33	Seconds = Annotated[timedelta, BeforeValidator(_seconds)]
+    34	"""A duration given in the environment as a whole number of seconds: ``ORDERS_STOCK_WAIT_S=900``.
+    35	
+    36	The variable keeps its technical unit, the field its business name: ``stock_wait: Seconds``.
+    37	"""
+    38	
+    39	
+    40	def from_env[S: BaseSettings](section: type[S]) -> S:
+    41	    """Instantiate a section from the process environment (fields are populated by pydantic-settings)."""
+    42	    return section()  # pyright: ignore[reportCallIssue] - required fields come from the environment
+    43	
+    44	
+    45	class PostgresSettings(BaseSettings):
+    46	    model_config = SettingsConfigDict(env_prefix="POSTGRES_", extra="ignore")
+    47	
+    48	    host: str
+    49	    port: int = 5432
+    50	    db: str
+    51	    user: str
+    52	    password: SecretStr
+    53	    pool_size: int = Field(default=10, ge=1)
+    54	    max_overflow: int = Field(default=10, ge=0)
+    55	    statement_timeout_ms: int = Field(default=15_000, ge=1)
+    56	    # How long a statement waits for rows another transaction holds; past it the unit of work gives up as busy
+    57	    # (503 + Retry-After) instead of queueing behind a hot row. A service sets it lower where an answer has a
+    58	    # deadline (a bid: under a second), consumers keep the default — their refusal is just retried.
+    59	    lock_timeout_ms: int = Field(default=2_000, ge=1)
+    60	    connect_timeout_s: float = Field(default=5.0, gt=0)
+    61	
+    62	
+    63	class RedisSettings(BaseSettings):
+    64	    model_config = SettingsConfigDict(env_prefix="REDIS_", extra="ignore")
+    65	
+    66	    host: str
+    67	    port: int = 6379
+    68	    db: int = Field(default=0, ge=0)
+    69	    password: SecretStr | None = None
+    70	    # Every authenticated request reads its revocation mark, so a burst of requests is a burst of Redis commands.
+    71	    # Past this many connections a command waits for a free one; past the timeout it is refused. redis-py's own pool
+    72	    # refuses at once (MaxConnectionsError at 100) — under load that turned a busy moment into 500s.
+    73	    max_connections: int = Field(default=100, ge=1)
+    74	    pool_timeout_s: float = Field(default=2.0, gt=0)
+    75	
+    76	
+    77	class NatsSettings(BaseSettings):
+    78	    model_config = SettingsConfigDict(env_prefix="NATS_", extra="ignore")
+    79	
+    80	    host: str
+    81	    port: int = 4222
+    82	    # PubAck wait for relay publishes; also bounds how long the relay keeps its claim transaction open.
+    83	    publish_timeout_s: float = Field(default=2.0, gt=0)
+    84	
+    85	    @property
+    86	    def servers(self) -> list[str]:
+    87	        return [f"nats://{self.host}:{self.port}"]
+    88	
+    89	
+    90	class RelaySettings(BaseSettings):
+    91	    model_config = SettingsConfigDict(env_prefix="RELAY_", extra="ignore")
+    92	
+    93	    batch_size: int = Field(default=100, ge=1)
+    94	    # Fallback when a commit notification is lost (LISTEN connection down): the longest delay of an event.
+    95	    poll_interval_s: float = Field(default=5.0, gt=0)
+    96	    # Sent events are kept this long for investigation, then purged in batches.
+    97	    retention_days: int = Field(default=7, ge=1)
+    98	    purge_batch: int = Field(default=1000, ge=1)
+    99	    purge_interval_s: float = Field(default=300.0, gt=0)
+   100	
+   101	
+   102	class ConsumerSettings(BaseSettings):
+   103	    model_config = SettingsConfigDict(env_prefix="CONSUMER_", extra="ignore")
+   104	
+   105	    # Inbox marks outlive any redelivery of their event by far, then are purged in batches.
+   106	    inbox_retention_days: int = Field(default=14, ge=1)
+   107	    purge_batch: int = Field(default=1000, ge=1)
+   108	    purge_interval_s: float = Field(default=300.0, gt=0)
+   109	
+   110	
+   111	class AuthSettings(BaseSettings):
+   112	    model_config = SettingsConfigDict(env_prefix="AUTH_", extra="ignore")
+   113	
+   114	    issuer: str
+   115	    audience: str
+   116	    # kid -> Ed25519 public key in PEM, given as JSON. Several keys at once allow rotation without downtime.
+   117	    public_keys: dict[str, str] = Field(min_length=1)
+   118	    leeway_s: int = Field(default=10, ge=0)
+   119	
+   120	
+   121	class HttpSettings(BaseSettings):
+   122	    model_config = SettingsConfigDict(env_prefix="HTTP_", extra="ignore")
+   123	
+   124	    host: str = "0.0.0.0"  # noqa: S104 - the container listens on all interfaces
+   125	    port: int = 8000
+   126	    # Explicit origins only: "*" together with credentials is never allowed.
+   127	    cors_origins: list[str] = Field(default_factory=list[str])
+   128	    # Requests one worker serves at once; past it a request is refused at once with 503 instead of queueing. Equal to
+   129	    # the Redis pool (REDIS_MAX_CONNECTIONS): the refusal comes before a starved pool turns requests into 500s.
+   130	    max_in_flight: int = Field(default=100, ge=1)
+   131	    # A GET or HEAD that has not started its answer by then gets 504; a write is never cut off.
+   132	    read_timeout_s: float = Field(default=10.0, gt=0)
+   133	    # Idle keep-alive kept above the ingress upstream keep-alive (60 s by default): otherwise the proxy reuses a
+   134	    # connection the server has just closed and the client gets a 502.
+   135	    keep_alive_s: int = Field(default=75, ge=1)
+   136	    # A longer request body is refused with 413: a body is held in memory whole, and it is read before the token is
+   137	    # checked. A service whose own contract allows longer bodies declares its own default.
+   138	    max_body_bytes: int = Field(default=64 * 1024, ge=1)
+   139	
+   140	
+   141	class LoggingSettings(BaseSettings):
+   142	    model_config = SettingsConfigDict(env_prefix="LOG_", extra="ignore")
+   143	
+   144	    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

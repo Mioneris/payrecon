@@ -1,0 +1,337 @@
+## Контекст
+
+Подфаза 3.1. Оператор-мок `paymock` принимает платёж от магазина по ключу, подтверждает его тестовой картой из
+браузера по `client_secret` и отдаёт ленту событий для сверки (R3, [[D-0009]], [[D-0010]]). Объём расширен
+[[D-0018]]: пагинация limit/offset во всём проекте (кит, четыре списка `shop`, лента `paymock`), правило
+`.claude/rules/pagination.md`.
+
+Брифинг — `.claude/briefing-paymock-payments.md`: факты, эталон, Blast Radius. HEAD `debeae6` = `origin/main`,
+файлов Scope с тех пор никто не трогал.
+
+Факты:
+- `paymock` — пустой каркас: моделей нет (`services/paymock/src/paymock/infrastructure/persistence/models.py:4,10`),
+  роутеров нет (`bootstrap/http.py:29-37`), `CONSTRAINT_ERRORS = {}` (`bootstrap/container.py:16-18`).
+- Курсор кита: `packages/kit/src/kit/pagination.py` (`CursorPage` :88-91, граница int32 :50-51),
+  `kit/http/paging.py:14-28`.
+- Курсорные списки `shop`: `presentation/http/{demo.py:19, products.py:17, orders.py:32, account.py:24}`, запросы —
+  `infrastructure/queries.py:34-114`, порты — `application/ports.py:58,64,72,82`.
+
+Эталон проходит проверку по `reference-ladder` (вердикты — в брифинге § Reference Implementation):
+- ступень 1 — `reference/orders`: `order.py:43,139-144`, `commands.py:23-55`, `repositories.py:16-50`;
+- ступень 2 — `shop`: `add_if_absent` (`services/shop/src/shop/infrastructure/repositories.py:114-123`), блокирующий
+  `get` с `populate_existing` (`:50-62`), провайдеры (`bootstrap/providers.py:101-131`);
+- ступень 3 — форма Stripe PaymentIntents/Events: Context7 `/websites/stripe`.
+
+## Design
+
+### Пагинация (кит, `shop`) — [[D-0018]]
+
+**Кит (s1, затем s7).** Пагинация переходит на limit/offset в три шага:
+- s1 добавляет в `kit/pagination.py` новые примитивы рядом с курсорными:
+  - `DEFAULT_PAGE_SIZE = 20`, `MAX_PAGE_SIZE = 100`, `MAX_OFFSET = 2**31 - 1` (предел привязки asyncpg с запасом,
+    canon `http-api.md` § «Деньги и числа» — у целого query-параметра обе границы);
+  - `@dataclass(frozen) OffsetPageRequest(limit, offset)`;
+  - `OffsetPage[T](items, total, limit, offset)`.
+- s1 добавляет в `kit/http/paging.py` зависимость `offset_page_request`:
+  - `limit: Query(ge=1, le=100) = 20`, `offset: Query(ge=0, le=MAX_OFFSET) = 0`;
+  - любое нарушение — 422 `validation_failed` средствами FastAPI, своего кода ошибки нет.
+- s7, после перевода всех потребителей, удаляет курсорный API целиком: `CursorPage`, `PageRequest`,
+  `KeyPageRequest`, `page_from_rows`, `key_page_from_rows`, кодеки, паттерны, `InvalidCursorError`, `page_request`,
+  `key_page_request`. Критерий готовности: `rg -n 'CursorPage|PageRequest\b|KeyPageRequest|invalid_cursor|next_cursor|decode_cursor' packages services`
+  пуст (`OffsetPageRequest` в счёт не идёт).
+
+**`shop` (s2).** Пути, доступы и порядок не меняются:
+
+| Список | Путь | Доступ | Порядок | `total` |
+|---|---|---|---|---|
+| demo-покупатели | `GET /api/shop/v1/demo/customers` | публичный | `id` ASC | все покупатели |
+| каталог | `GET /api/shop/v1/products` | публичный | `id` ASC | все товары |
+| заказы | `GET /api/shop/v1/orders` | Bearer | `id` DESC | заказы актора |
+| лента проводок | `GET /api/shop/v1/account/ledger` | Bearer | `id` DESC | проводки счёта актора |
+
+- Query-порт: `list(..., page: OffsetPageRequest) -> list[View]` и `count(...) -> int` с теми же `WHERE` и `JOIN`,
+  без `ORDER/LIMIT/OFFSET`. Use case собирает `OffsetPage(items, total, limit, offset)`. Ключ — UUIDv7 `id`, он
+  уникален: порядок стабилен, второй ключ не нужен.
+- `*PageOut` (`schemas.py:35-41,70-76,105-111,147-153`) → `{items, total, limit, offset}`, где `limit` и `offset` —
+  эхо запроса.
+- `InvalidCursorError` уходит из `responses`.
+- Параметр `cursor` больше не объявлен, FastAPI игнорирует его, как любой лишний параметр.
+- Индексы уже есть (`models.py:71,98`, PK), миграции нет.
+
+**Правила для S1 (пагинация; источник — D-0018, `.claude/rules/pagination.md`).**
+- P1. Ответ каждого из четырёх списков (и ленты `paymock`) — ровно `{items, total, limit, offset}`. Без параметров
+  `limit = 20`, `offset = 0`.
+- P2. `limit` ∈ 1..100 и `offset` ∈ 0..2147483647. Вне диапазона или не целое (`0`, `101`, `-1`, `abc`, `1.5`,
+  `2147483648`) — 422 `validation_failed`. Курсора и `invalid_cursor` больше нет.
+- P3. `total` — число строк в области видимости (для заказов и ленты проводок — только актора). Не зависит от
+  `limit` и `offset`.
+- P4. Обход `offset = 0, limit, 2·limit, …` до `total` выдаёт каждую строку ровно один раз в порядке из таблицы.
+- P5. `offset ≥ total` — 200, `items: []`, `total` верный.
+- P6. Пути, доступ (401 без токена на заказах и ленте проводок) и форма элементов не меняются.
+
+### `paymock` — платежи и лента (s3–s6)
+
+**Данные (миграция `3a1f0c9d7b52` после `f4ca9c3d96c1`, схема `paymock`, образец —
+`services/shop/migrations/versions/20261221_ledger_entries_61ddd1055652.py:22-73`).**
+- `payments`:
+  - колонки: `id uuid` PK, `merchant_id uuid` (без FK: магазин один и задан в окружении, упрощение B14),
+    `merchant_reference varchar(64)`, `idempotency_key varchar(255)`, `client_secret varchar(64)`,
+    `amount numeric(18,2)` с CHECK `> 0`, `currency varchar(3)` с CHECK `= 'USD'`;
+  - `status` — enum `requires_payment|succeeded|failed|expired` (`native_enum=False`, CHECK);
+  - `card_last4 char(4) null`, `failure_code varchar(32) null`, `expires_at`, `created_at`, `updated_at`;
+  - `uq_payments_merchant_id_idempotency_key`;
+  - CHECK согласованности: `succeeded` → `card_last4` есть, `failure_code` нет; `failed` → оба есть;
+    `requires_payment` и `expired` → оба `null`.
+- `events`:
+  - колонки: `id uuid` PK (= `event_id` доменного события), `payment_id uuid` FK `payments` RESTRICT + индекс,
+    `type` — enum `payment.succeeded|payment.failed|payment.expired`, `created_at`;
+  - `seq bigint NOT NULL UNIQUE` из последовательности `paymock.events_seq` — индекс ленты.
+- Строки `events` только вставляются: не обновляются и не удаляются (условие D-0018).
+
+**Домен (s3).**
+- `Payment(AggregateRoot)`:
+  - фабрика `create(payment_id, merchant_id, merchant_reference, idempotency_key, client_secret, amount: Money, now, ttl)`
+    со статусом `requires_payment` и `expires_at = now + ttl`;
+  - `confirm(card_number, now)`: `_require(REQUIRES_PAYMENT)`, иначе `PaymentStatusConflictError(extra={"status"})`;
+    `now ≥ expires_at` → `PaymentExpiredError(extra={"expires_at"})`; исход карты → `_move(SUCCEEDED|FAILED, now, Event)`;
+    пишет `card_last4` и `failure_code`;
+  - `expire(now)`: `requires_payment` и `now ≥ expires_at` → `EXPIRED` с событием `PaymentExpired`, для 3.2; на
+    финальном — no-op без события («объект уже решён решает домен», `canon/core/domain.md`);
+  - `TRANSITIONS`: `requires_payment → {succeeded, failed, expired}`, из финальных переходов нет.
+- `card.py`: таблица тестовых карт (источник — docs.stripe.com/testing):
+  - `4242424242424242` → успех;
+  - `4000000000000002` → отказ `card_declined`;
+  - `4000000000009995` → отказ `insufficient_funds`;
+  - другой номер — `CardNotSupportedError(extra={"last4": …})`, полный номер в ответ и логи не попадает.
+- `Money` — копия семантики `shop` (`services/shop/src/shop/domain/money.py`; импорт `shop` запрещён,
+  `pyproject.toml:71-74`): > 0, два знака, ≤ `9999999999999999.99`, иначе `AmountInvalidError` `amount_invalid`.
+- События — `PaymentEvent(payment_id)`; подклассы `PaymentSucceeded`, `PaymentFailed`, `PaymentExpired`.
+
+**Application (s5).**
+- `CurrentMerchant.get() -> Merchant(id)` разрешается лениво до UoW, как `CurrentPrincipal` (`kit/authz.py:27-50`).
+- `CreatePayment(input, idempotency_key)`:
+  1. Агрегат собирается вне UoW.
+  2. В UoW `payments.add_if_absent(p)`. Вставка прошла → `(view, replayed=False)`.
+  3. Вставка не прошла → `get_by_idempotency_key(merchant_id, key)`.
+  4. Совпадают `amount`, `currency`, `merchant_reference` → `(view, replayed=True)`, иначе
+     `IdempotencyKeyReusedError`.
+- `ConfirmPayment(payment_id, client_secret, card)`:
+  1. В UoW `payments.get(id, for_update=True)` (`FOR NO KEY UPDATE`, `populate_existing`).
+  2. Нет строки или `not compare_digest(secret)` → `PaymentNotFoundError`.
+  3. `payment.confirm(card.number, now)`, `save`, `events.append(payment.pull_events())`.
+  4. commit.
+- `GetPayment(id)`: scope магазина в `WHERE`.
+- `ListEvents(page)`: `list` + `count`, без UoW.
+- Outbox не нужен: потребителя в NATS нет, как в `services/shop/src/shop/application/use_cases/commands.py:1-5`.
+
+**Infrastructure (s4).**
+- `SqlPaymentRepository.add_if_absent`: `INSERT … ON CONFLICT (merchant_id, idempotency_key) DO NOTHING RETURNING id`
+  (образец `shop` `repositories.py:114-123`).
+- `SqlEventLog.append(events)`: для непустого списка `SELECT pg_advisory_xact_lock(EVENT_FEED_LOCK_KEY)`, затем
+  `INSERT` с `seq = nextval('paymock.events_seq')`.
+  - `EVENT_FEED_LOCK_KEY = 1885436269` (ASCII `paym`), константа модуля инфраструктуры.
+  - Блокировка держится до commit, поэтому порядок `seq` совпадает с порядком commit, а видимая часть ленты —
+    всегда префикс (D-0017, D-0018).
+  - Ожидание дольше `lock_timeout` (2 с, `kit/settings.py:59`) → `BusyError` 503 (`kit/db/uow.py:54-59`).
+- Лента: `SELECT events JOIN payments ORDER BY seq OFFSET :o LIMIT :l`, одним запросом без N+1; `count(*)` по
+  `events`.
+
+**HTTP (s6), префикс `/api/paymock/v1`.**
+
+Ключ магазина:
+- Заголовок `Authorization: Bearer <PAYMOCK_MERCHANT_API_KEY>`.
+- Нет заголовка → 401 `api_key_missing`. Чужая схема или неверный ключ → 401 `api_key_invalid`. Оба с
+  `WWW-Authenticate: Bearer`.
+- Сравнение — `hmac.compare_digest` по `sha256`.
+
+| Ручка | Вход | Успех | Отказы |
+|---|---|---|---|
+| `POST /payments` (ключ) | заголовок `Idempotency-Key` (`^[\x21-\x7e]{1,255}$`, обязателен); тело `extra=forbid`: `amount` (строка `^(0\|[1-9][0-9]{0,15})(\.[0-9]{1,2})?$`), `currency` (`"USD"`), `merchant_reference` (`^[\x21-\x7e]{1,64}$`) | 201 `PaymentOut`; на повторе — тот же `id`, текущее состояние, заголовок `Idempotent-Replayed: true` | 401; 409 `idempotency_key_reused` `{idempotency_key}`; 422 `amount_invalid` `{amount}` (`"0"`); 422 `validation_failed` (нет заголовка, формат, валюта, лишнее поле) |
+| `GET /payments/{payment_id}` (ключ) | uuid | 200 `PaymentOut` | 401; 404 `payment_not_found` `{payment_id}`; 422 не-uuid |
+| `GET /events` (ключ) | `limit`, `offset` (P1–P6) | 200 `{items: [EventOut], total, limit, offset}` в порядке `seq` ASC | 401; 422 |
+| `POST /payments/{payment_id}/confirm` (публичная) | тело `extra=forbid`: `client_secret` (1..128), `card{number ^[0-9]{12,19}$, exp_month 1..12, exp_year 2000..2100 (`JsonInt`), cvc ^[0-9]{3,4}$}` | 200 `PublicPaymentOut` | 404 `payment_not_found` (нет или секрет не совпал); 409 `payment_status_conflict` `{status}`; 409 `payment_expired` `{expires_at}`; 422 `card_not_supported` `{last4}`; 422 `validation_failed` |
+
+- `PaymentOut`: `{id, merchant_reference, amount ("12.50"), currency, status, client_secret, card_last4, failure_code,
+  expires_at, created_at, updated_at}`.
+- `PublicPaymentOut`: `{id, status, amount, currency, card_last4, failure_code, expires_at}`.
+- `EventOut`: `{id, type, seq, created_at, data: {object: PaymentOut без client_secret}}`.
+- Порядок проверок confirm: схема → 404 → 409 статус → 409 срок → 422 карта → исход.
+
+**Правила для S1 (`paymock`; источник — брифинг § Desired Behavior, D-0009, D-0010, D-0017, D-0018).**
+- M1. Создание: 201, `status=requires_payment`, `client_secret` непустой, `expires_at = created_at + TTL`. В БД одна
+  строка `payments`, ни одного `events`.
+- M2. Повтор с тем же `Idempotency-Key` и теми же параметрами отдаёт тот же `id` и `client_secret` с
+  `Idempotent-Replayed: true`, вторая строка не появляется. Два параллельных создания с одним ключом дают один платёж:
+  оба ответа с одним `id`, ни одного 500.
+- M3. Тот же ключ с другим `amount`, `currency` или `merchant_reference` → 409 `idempotency_key_reused`, без записи.
+- M4. Без ключа, с неверным ключом или со схемой `Basic` → 401 на трёх серверных ручках. Публичная ручка ключа не
+  требует.
+- M5. Карта `4242…` → 200 `succeeded`, `card_last4=4242`. В БД статус и `updated_at`, одно событие
+  `payment.succeeded` с новым `seq`.
+- M6. `4000000000000002` и `4000000000009995` → 200 `failed`, `failure_code` `card_declined` или
+  `insufficient_funds`, одно событие `payment.failed`.
+- M7. Неверный `client_secret`, секрет другого платежа или несуществующий id → 404 `payment_not_found`. Записи нет.
+- M8. Повторное подтверждение финального платежа (успешного или отказанного) → 409 `payment_status_conflict` с
+  `extra.status`, без новых событий.
+- M9. Истёкший платёж (стенд: `PAYMOCK_PAYMENT_TTL_S` короткий) → 409 `payment_expired`. Статус в БД остаётся
+  `requires_payment` (переход — таймер 3.2), событий нет.
+- M10. Номер не из таблицы → 422 `card_not_supported`. Платёж не меняется, событий нет, в теле ответа нет полного
+  номера.
+- M11. Лента отдаёт события по `seq` ASC в формате P1. `data.object` — платёж в состоянии после перехода, без
+  `client_secret`.
+- M12. Лента без пропусков:
+  - (а) Тест держит `pg_advisory_xact_lock(1885436269)` в своей транзакции. Подтверждение ждёт, лента его не
+    показывает; после отката блокировки подтверждение проходит и событие появляется в хвосте ленты.
+  - (б) При N параллельных подтверждениях и параллельном обходе ленты по `offset` каждое событие встречается ровно
+    один раз, `seq` строго растёт.
+- M13. Домен (unit):
+  - таблица переходов;
+  - `confirm` на финальном статусе → конфликт;
+  - `confirm` при `now = expires_at` → истёк (граница включительная);
+  - `expire` до срока — отказ, на финальном — no-op;
+  - `Money`: `0`, третий знак и `MAX + 0.01` → `amount_invalid`.
+- `suspect`: нет. Новое поведение не расходится с кодом: до 3.1 кода нет.
+
+**Конфигурация и стенд (s6).**
+- `MerchantSettings` (префикс `PAYMOCK_MERCHANT_`): `ID` (uuid), `API_KEY` (SecretStr), `WEBHOOK_URL`, `WEBHOOK_SECRET`
+  (SecretStr).
+- `PaymentSettings`: `PAYMOCK_PAYMENT_TTL_S`, по умолчанию 1800 (допущение: 30 минут).
+- dev-compose: умолчания `sk_test_payrecon_dev`, webhook — `http://shop-api:8000/api/shop/v1/webhooks/operator`
+  (ручка появится в 4.1).
+- `compose.qa.yml` для `qa-paymock`: `PAYMOCK_MERCHANT_API_KEY=sk_test_qa`, `PAYMOCK_PAYMENT_TTL_S=5`. Тест M9 ждёт
+  срок (≈5 с); тесты остальных правил подтверждают сразу после создания, M5–M8 укладываются в срок с запасом.
+- Ключ стенда тесты берут из `qa/support/paymock.py`, fuzz — из `TOKEN_CMD`-аналога для `qa-paymock`.
+
+**Что сломается и путь миграции.**
+- API `shop` breaking (D-0018). Потребителей нет: SPA — 5.1, acceptance проверяет только health. Дельта — в
+  `docs/architecture.md:50-51`, `/doc-api`, `/doc-qa` (s8).
+- Курсорные тесты подфаз 2.1 и 2.2 переписываются в t1.
+- Таблицы `paymock` новые, данных нет. `downgrade` удаляет таблицы и последовательность.
+
+## Передача: контекст
+[Заполняет `/plan` при передаче в новую сессию, иначе «нет». Машинная часть — `handoff.implement` (снимок,
+read_list, first_step); здесь — только то, что нужно прочитать модели:]
+- Задача: подфаза 3.1 — платежи `paymock` (создание по ключу магазина с `Idempotency-Key`, confirm тестовой картой
+  по `client_secret`, лента событий без пропусков) и единая пагинация limit/offset (кит, четыре списка `shop`).
+- Решения и источники: [[D-0017]], [[D-0018]], `.claude/rules/pagination.md`, брифинг
+  `.claude/briefing-paymock-payments.md`, Decisions Log выше. Контракт для S1 — § Design, правила P1–P6 и M1–M13.
+- Отвергнутое: курсорный `CursorPage` для ленты; явная позиция `after=<seq>`; горизонт `pg_snapshot_xmin`; таблица
+  `merchant` с сидом; правка центра архитектуры в 3.1 — её делает штаб через `/arch-update` после приёмки.
+- Только в чате: правку центра и трёх других его проектов в 3.1 не делать (штаб, D-0018).
+
+## Передача в /test
+- Задача: подфаза 3.1 — платежи `paymock` (создание по ключу с `Idempotency-Key`, confirm картой, лента событий без
+  пропусков) и limit/offset во всём проекте (D-0018). R1–R19 = P1–P6, M1–M13 из § Требования.
+- Реализовано (коммиты s1–s8, `f18d9df..8f32a6f`): кит `kit/pagination.py`, `kit/http/paging.py` (только offset, курсор
+  удалён); shop — порты/use cases/queries/роутеры/`*PageOut`; paymock — `domain/{payment,money,card,events,errors}.py`,
+  `application/{views,ports}.py`, `use_cases/{commands,queries}.py`, `infrastructure/{persistence/models,mapper,repositories,
+  queries,secrets}.py`, миграция `3a1f0c9d7b52`, `presentation/http/{merchant,payments,events,schemas}.py`, bootstrap;
+  dev-compose и `.env.example`; docs (`architecture.md`, `docs/web/…`, `docs/qa/…`).
+- Красный: `handoff.red` — `qa/.state/red.json`, 141 тест, коммита нет (`qa/` в `.gitignore`); `make red-check` 2026-12-21
+  — тесты не правились, все 141 зелёные.
+- Вне объёма и пробелы: чужих коммитов в ветке нет. Сверх R S2 ничего не добавил. Отступления от Design — Decisions Log
+  (s1–s6): `offset_page()` вместо `OffsetPage.of`, `PaymentNotDueError`, `VersionMixin` у `payments`, порт
+  `ClientSecrets`, webhook-настройки отложены в 3.2, `PAYMOCK_MERCHANT_ID` в якоре стенда. Наблюдение: на ручках с
+  токеном невалидный `limit/offset` без токена → 422 раньше 401 (так было и до 3.1). Не закрыто до приёмки: knowledge
+  (system/glossary/roadmap, D-0014 superseded, история D-0017) — после `/test`.
+- Стенд: поднят на HEAD `8f32a6f`, `make test-suite SUITE_NAMES_TO_RUN="shop paymock"` — 352 passed; `make migrate-check` — OK;
+  полный `make test`, fuzz и mutate не запускались.
+
+## Требования
+S1 `/test red` 2026-12-21. Список — P1–P6 и M1–M13 § Design как есть (источник `spec`: Design, D-0009, D-0010, D-0017,
+D-0018, `.claude/rules/pagination.md`); `suspect` нет — кода `paymock` до 3.1 нет, у `shop` меняется только конверт
+списков, окна требований не было. Сквозные id для `handoff.red` и отчёта: **R1–R6 = P1–P6, R7–R19 = M1–M13**. Формы: P1, P2 — `invariant` (P2 по курсору — `removal`), P3, P5 — `visibility`,
+P4 — `flow`, P6 — регресс; M1 — `transition`, M2, M3 — `flow` (повтор, гонка), M4, M7 — права, M5, M6, M8–M10 —
+`transition`, M11 — `visibility`, M12 — `flow` (конкурентность), M13 — домен.
+Вне тестов S1: логи без полного номера карты (M10) — логи стенда тесту недоступны, проверка — проход по коду в S3;
+другая `currency` под тем же ключом (M3) недостижима — схема пропускает только `USD`; точный `total` и обход
+demo-покупателей (P3, P4) — список общий с тестами, сидирующими своих покупателей, проверены форма и границы.
+
+## Красный (S1)
+`make red-record` 2026-12-21 на неизменённой реализации (HEAD `debeae6`): **141 тест красный**, `error` нет, все падают
+на отсутствии поведения. Артефакт — `qa/.state/red.json` (`tests` — 141 nodeid, `test_files` — 9 файлов с отпечатками,
+`impl_clean: true`); повтор — `make red-record` с теми же nodeid.
+- `qa/int/paymock/test_payments.py` — M1 (создание, строка, ни одного события), M2 (повтор, текущее состояние, гонка
+  двух создателей), M3 (другой `amount`/`merchant_reference` → `idempotency_key_reused`), M4 (401 на трёх ручках,
+  `WWW-Authenticate`), `amount_invalid` на нуле, схема тела. Красное: 404 `route_not_found` — ручек нет.
+- `qa/int/paymock/test_confirm.py` — M5, M6 (исход + ровно одно событие, `seq` за концом ленты), M7 (три вида чужого
+  секрета → 404, и 404 раньше 409), M8 (409 с `extra.status`, статус раньше карты), M9 (ждёт TTL стенда 5 с, статус в БД
+  прежний, срок раньше карты), M10 (`extra == {last4}`, номера нет в теле), схема карты. Красное: 404 на создании.
+- `qa/int/paymock/test_events_feed.py` — M11 (порядок `seq`, `data.object` = платёж после перехода без секрета, id/seq =
+  строка `events`), M12а (тест держит `pg_advisory_xact_lock(1885436269)`, ждёт confirm в `pg_locks`, лента его не
+  показывает, после отката событие в хвосте; держит < 1,2 с — под `lock_timeout` 2 с), M12б (8 параллельных confirm +
+  читатель по offset: каждое событие ровно раз, `seq` растёт, все 8 на месте). Красное: 404.
+- `qa/int/paymock/test_paymock_paging.py` — P1–P5 ленты (умолчания, окно = строки БД на тех же позициях, `total` между
+  `count(*)` до и после, границы, 422). Красное: 404.
+- `qa/int/shop/test_shop_paging.py` — P1–P5 четырёх списков (переписан: курсорный c1 D-0014 удалён вместе с курсором),
+  P2 `removal` — `cursor` игнорируется, а не `invalid_cursor`. Красное: конверт `{items, next_cursor}`, `offset` не
+  проверяется (200 вместо 422), курсор отвечает 422.
+- Переписанные курсорные тесты 2.1/2.2 в записи поимённо: `test_catalog` c1–c4 (c3 — только `offset_*`),
+  `test_orders` c12–c14, `test_account_stand` c4, c6–c9 (c9 — только `offset_*`; c10 «пустой курсор» удалён),
+  `test_demo_login` c5 (одна страница по 100 — offset-обход общего списка сдвигается от параллельных вставок).
+  Хелпер `qa/support/shop.py` `walk`/`page` — на offset: тесты, читающие каталог через него, красные до s2.
+- Unit домена `paymock` (`qa/unit/paymock/test_payment.py`, `test_card.py`, `test_paymock_money.py`) — M13 и таблица
+  карт через `Payment.confirm`; модулей нет → ошибка сбора, в запись не входят (как `shop` в 2.1), умеют краснеть —
+  `make mutate` в S3 (цели `payment.py`, `money.py`, `card.py` добавлены в `testing.yml`).
+- Коммита тестов нет: `qa/` целиком в `.gitignore` (`.gitignore:52`), `.claude/` — вне git проекта. Тесты лежат в
+  `qa/` рабочего дерева; `commit: null`.
+
+## Decisions Log
+- B7: лента событий, а не `seq` платежа. Порт в D-0009 — «список событий»; у вебхука и строки ленты одна форма (I4);
+  событие неизменяемо. Таблицу сущностей roadmap и поток 2 поправить при закрытии.
+- Лента без пропусков: `pg_advisory_xact_lock` перед `nextval`. Отвергнуты горизонт `pg_snapshot_xmin` (позиция
+  превращается в пару `(xid, seq)`) и задержка чтения (эвристика).
+- Пагинация — limit/offset, [[D-0017]] → [[D-0018]] (владелец). Правило проекта `.claude/rules/pagination.md`
+  перекрывает канон центра до `/arch-update`.
+- Отступление от local pattern: offset-примитивы кита сначала живут рядом с курсорными и удаляются шагом s7 — так
+  гейты зелёные на каждом фазовом коммите.
+- Магазин-сид — конфигурация (`PAYMOCK_MERCHANT_*`), а не таблица (B14). Сид-миграции пришлось бы читать секреты из
+  окружения, а upsert при старте — это запись вне use case.
+- Идемпотентность создания — `ON CONFLICT DO NOTHING` + чтение, а не `CONSTRAINT_ERRORS`: на повтор нужен тот же
+  платёж, а не отказ (`canon/core/lessons.md` § «Инварианты и границы»). Повтор отдаёт текущее состояние, ключ хранится
+  бессрочно — отличия от Stripe, допущение.
+- Отказ карты — исход (200, `failed`, событие), а не исключение (`canon/core/domain.md` § «Исход бизнес-процесса»).
+  Истёкший платёж confirm отклоняет без записи, переход в `expired` делает таймер 3.2.
+- Неверный `client_secret` → 404, а не 401: чужое выглядит отсутствующим (`canon/stacks/fastapi-async/http-api.md`
+  § «Аутентификация и права»).
+- Срок жизни платежа — 1800 с (допущение, брифинг). На стенде 5 с, чтобы M9 проверялся без таймера 3.2.
+- Ревизия миграции получила фиксированный id `3a1f0c9d7b52`, имя файла известно заранее — Scope точный.
+- tdd `red-first`: меняется поведение (новые ручки, контракт списков), контракт для S1 — в Design (P1–P6, M1–M13).
+- Breaking API `shop` — по D-0018 и глобальному правилу: `/doc-api` и `/doc-qa` дельты списков в s8.
+- S1: env стенда `qa-paymock` (`PAYMOCK_MERCHANT_API_KEY`, `PAYMOCK_PAYMENT_TTL_S=5`) заведён в t1 якорем
+  `x-paymock-merchant` в `qa/stand/compose.qa.yml` для `qa-paymock` и `qa-runner`: хук секретов запрещает литерал ключа в
+  `qa/support`, тесты и `fuzz_token.py paymock` читают его из окружения раннера. s6 в `compose.qa.yml` больше не нужен —
+  остаётся dev `docker-compose.yml`. Имена переменных — из Design; сменит их s6 — править якорь.
+- S1: строки `paymock.payments`/`events` тесты не удаляют — лента только растёт (D-0018), удалённое событие сдвинуло бы
+  offset под параллельным читателем M12. Изоляция — уникальные `merchant_reference`/`Idempotency-Key` (`isolation.prefixes`).
+- S1: `qa/unit/paymock/test_money.py` → `test_paymock_money.py` (имя файла теста уникально по `qa/`, иначе
+  `import file mismatch` с `qa/unit/shop/test_money.py`); `qa/int/shop/test_demo_login.py` добавлен в Scope (c5 на offset).
+- S1: интерфейс домена в unit-тестах — из Design: `Payment.create(payment_id, merchant_id, merchant_reference,
+  idempotency_key, client_secret, amount, now, ttl)`, `confirm(card_number=, now=)`, `expire(now=)`, `TRANSITIONS`,
+  `paymock.domain.{payment,money,card,events,errors}`; статус сравнивается строкой (`StrEnum`), отказ `expire` до срока —
+  любой `AppError` (класс в Design не назван). Каждое из `extra` — ровно как в Design.
+- s1/s2: сборка страницы — функция кита `offset_page(items, total, request)`, а не `OffsetPage.of`: classmethod на
+  generic-классе pyright выводит как `OffsetPage[Unknown]` (strict). Публичные списки оставили `responses=error_responses()`
+  — он документирует 422 `validation_failed` в OpenAPI.
+- s3: отказ `expire` до срока — `PaymentNotDueError` (`payment_not_due`, `RuleViolationError`), по образцу
+  `OrderNotDueError` эталона. `EventType` (`payment.succeeded|failed|expired`) — в `domain/events.py`, `ClassVar type`
+  у каждого события: имя факта ленты и вебхука одно.
+- s4: `payments` взяла `VersionMixin` — правило кита «каждая таблица корня агрегата» (`kit/db/base.py`), в Design не
+  было. Вьюхи — новый `application/views.py` (как у shop), добавлен в Scope.
+- s5: `client_secret` — порт `ClientSecrets` + `infrastructure/secrets.py` (`token_urlsafe(32)`), чтобы use case не
+  читал источник случайности напрямую (как `IdGenerator`); файл добавлен в Scope. `ListEvents` не фильтрует по магазину
+  — магазин один (B14), ключ проверяется.
+- s6: `MerchantSettings` — только `ID` и `API_KEY` (оба обязательны); `WEBHOOK_URL`/`WEBHOOK_SECRET` отложены в 3.2:
+  роль не читает переменные, которых не использует (`bootstrap/settings.py`), а секрет с умолчанием в коде — нельзя.
+  Пункт проверки для 3.2: добавить их в `MerchantSettings`, dev-compose, `.env.example`. `PAYMOCK_MERCHANT_ID` добавлен в
+  якорь `x-paymock-merchant` стенда и в `.env.example` (последний — в Scope). TTL — `PaymentSettings.ttl_s` по образцу
+  `DemoAuthSettings.token_ttl_s`. Адаптер ключа (`presentation/http/merchant.py`) получает `MerchantCredentials` (id +
+  sha256 ключа) из bootstrap: presentation не импортирует bootstrap.
+
+## Issues
+[Только то, что не сделать из сессии: доступ, токен, продуктовое решение, необратимое или внешнее действие —
+с точной командой для владельца. Проблемы в досягаемости задачи чинятся сразу (строка в Decisions Log).
+Режим конвейера: проза вопросов `questions` с `ref: "## Issues"` — здесь.]
+
+## Результат /test
+[Заполняет сессия `/test` прозой — что всплыло; машинное — в `qa/.state`. До этого пусто.]

@@ -1,0 +1,140 @@
+NAME                                 STATUS                  CONFIG FILES
+<project-20>-qa                    exited(25)              /home/<user>/projects/<project-20>/market_<project-16>_backend/qa/stand/compose.qa.yml
+<project-9>                           exited(3)               /home/<user>/projects/crypto/<project-9>/docker-compose.yml
+<project-9>-qa                        exited(2)               /home/<user>/projects/crypto/<project-9>/qa/stand/compose.qa.yml
+docker                               exited(2)               /home/<user>/projects/auction/<project-16>-backend/develop/docker/docker-compose.yaml
+<project-1>                                exited(1)               /home/<user>/projects/<project-1>/docker-compose.local.yml
+<project-1>-online-backend-qa              exited(10)              /home/<user>/projects/<project-1>/<project-1>-online-backend/qa/stand/compose.qa.yml
+<project-1>-online-chats-qa                exited(7)               /home/<user>/projects/<project-1>/<project-1>-online-chats/qa/stand/compose.qa.yml
+<project-7>                               exited(10)              /home/<user>/projects/<project-7>/<project-7>_backend/deploy/compose.yaml
+<project-7>_backend-qa                    exited(9)               /home/<user>/projects/<project-7>/<project-7>_backend/qa/stand/compose.qa.yml
+<project-5>                                 exited(7)               /home/<user>/projects/<project-5>/<project-5>_backend/docker-compose.yml,/home/<user>/projects/<project-5>/<project-5>_backend/docker-compose.override.yml,/tmp/claude-1000/-home-<user>-projects-<project-17>/98530458-577a-49cd-9624-1a8e63e5baca/scratchpad/compose.local.yml
+payrecon                             exited(9)               /home/<user>/projects/maddevs/docker-compose.yml
+payrecon-lane-b                      exited(11)              /home/<user>/projects/maddevs-lane-spa/docker-compose.yml,/home/<user>/projects/maddevs-lane-spa/docker-compose.local.yml
+payrecon-lane-c                      exited(4), running(8)   /home/<user>/projects/maddevs-lane-acceptance/docker-compose.yml
+payrecon-qa                          exited(11)              /home/<user>/projects/maddevs/qa/stand/compose.qa.yml
+<project-2>-game                          exited(5)               /home/<user>/projects/<project-2>/<project-2>-micro-backend-game/.devops/game-stand.yaml
+<project-2>-micro-backend-ds-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-duplicate-sections/qa/stand/compose.qa.yml
+<project-2>-micro-backend-el-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-electronics/qa/stand/compose.qa.yml
+<project-2>-micro-backend-game-qa         exited(11)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-game/qa/stand/compose.qa.yml
+<project-2>-micro-backend-game-spend-qa   exited(11)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-game-bonus-spend/qa/stand/compose.qa.yml
+<project-2>-micro-backend-ol-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-own-lists/qa/stand/compose.qa.yml
+<project-2>-micro-backend-qa              exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend/qa/stand/compose.qa.yml
+<project-2>-micro-backend-re-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-real-estate/qa/stand/compose.qa.yml
+<project-2>-micro-backend-tf-qa           exited(12)              /home/<user>/projects/<project-2>/<project-2>-micro-backend-transport-fields/qa/stand/compose.qa.yml
+tg_bot                               exited(2)               /home/<user>/projects/tg_bot/docker-compose.yml
+<project-8>-backend-qa             exited(4)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/qa/stand/compose.qa.yml
+<project-8>-local                  exited(2)               /home/<user>/projects/<project-1>/<project-8>/trading_arena_backend/docker-compose.local.yml
+63:| 6.2 | Acceptance: пополнение, R7, сверка, вебхуки, нагрузка — дорожка C | 4.2, 6.1 | none | todo |
+64:| 6.3 | Исправление: несколько воркеров API, общий ключ подписи ([[D-0043]]) | 4.2 | none | accepted |
+65:| 6.4 | Исправление: 57014 → 503 busy ([[D-0045]]); промт — `scratchpad` штаба, суть — в решении | 6.3 | none | todo |
+66:| 7.1 | Документация сдачи — после 4.2, параллельно 5.3 и 6.2 ([[D-0037]]) | 4.2; слияние — после 5.3, 6.2 | none | todo |
+76:                             ├→ B: 5.1 → 5.2 ───────┼→ C: 6.2 ─┼→ слияние 7.1 → финал 8.1 → 8.2
+82:в `main`; правило «одна ветка за раз» ([[D-0001]]) для них не действует до закрытия 5.3 и 6.2.
+226:  доказан настоящим рестартом `shop-api` в 6.2 (`tests/acceptance/run.sh`, [[D-0041]]).
+669:Не входит: приёмочный набор и нагрузка (6.2); правки `services/`, `packages/`, `uv.lock`, `docs/architecture.md`.
+695:Суть: дорожка C параллельной реализации — доказательства для проверяющего без центра тестирования (на хосте только Docker) готовятся рядом с бэкендом. Каркас `tests/acceptance`: клиенты `shop` и `paymock`, свои покупатели на каждый прогон, изоляция данных, отчёт. Сценарии, не требующие пополнения: без токена — 401, чужой заказ — 404, сумма заказа с сервера, оплата при нулевом балансе — `insufficient_funds`, платёж `paymock` и подтверждение тестовой картой, финальный или истёкший платёж — отк
+709:Не входит: R7, пополнение, сверка, вебхуки, полный профиль нагрузки (6.2); правки `services/`, `packages/`, `uv.lock`, `pyproject.toml`, `docs/architecture.md`, ревизий alembic — нужда в них строкой владельцу.
+716:#### 6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка
+729:/plan Подфаза 6.2 «Acceptance: пополнение, R7, сверка, вебхуки, нагрузка» глобального плана payrecon.
+738:- План `.claude/knowledge/roadmap.md`: § «6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка», § «Сущности shop (схема `shop`)» (I1–I4), § «Требования ТЗ → подфазы», § «Сквозные правила (каждая подфаза)».
+754:#### 6.3 Исправление: несколько воркеров API ([[D-0043]])
+764:/plan Исправление 6.3 «Несколько воркеров API и общий ключ подписи demo-входа» глобального плана payrecon ([[D-0043]]).
+776:Не входит: правки `qa/` (в worktree его нет; набор `qa/` не прогоняется — проверка чёрным ящиком), лесенка нагрузки (её снимает 6.2 после влития), фронт.
+804:На входе: закрыты 1.1–4.2; параллельно идут 5.3 (дорожка B, SPA) и 6.2 (дорожка C, приёмочный набор и нагрузка) — [[D-0037]]. Работа — в основном каталоге, ветка от свежего `origin/main`. Фрагменты `docs/` от подфаз (`docs/frontend.md`, `docs/acceptance.md` и др.) дописывают 5.3 и 6.2 сами; отчёт нагрузки — `.claude/scratchpad-acceptance-load.md` (появится в 6.2). Порядок: всё, что не зависит от 5.3 и 6.2, — сразу; последний шаг перед слиянием — дождаться merge 5.3 и 6.2 в `origin/main` (`gi
+845:Как идёт ([[D-0037]]): две части одной scratchpad `workflow-export`. **Подготовка — сейчас, дорожка D**, worktree `/home/<user>/projects/maddevs-lane-workflow` (`.claude` — симлинк на базу основного каталога): исследование, план, скрипты маскирования, индекса сессий и сборки `workflow/` в `/home/<user>/projects/maddevs/.claude/tools/workflow-export/` (на диске, вне репо и вне git знания), пробный прогон в каталог вне репо (`/tmp/claude-1000/workflow-dry/` или scratchpad сессии) и самопро
+920:| 2026-12-21 | план | дорожки A–D и сокращения ([[D-0020]]): 5.x → 5.1, 5.2, 5.3; 6.x → 6.1, 6.2; 7.1 зависит от 5.3 и 6.2; 4.1 добавляет demo-покупателей; `rules/git.md` § «Параллельные дорожки». Переходы между сессиями — только `/new-session` ([[D-0021]]): `rules/sessions.md` в `always_rules`, раздел `CLAUDE.md`, «Как пользоваться», «Сквозные правила», строка «Переходы» во всех промтах | этот файл |
+927:| 2026-12-21 | 6.1 | accepted (штаб, A1–A8): merge `451754c` в `origin/main` поверх 5.1 (ветка от `7ecb6eb`, 6 фазовых коммитов, без трейлеров; разница merge и ветки побайтно равна диффу 5.1 — ручных правок при слиянии нет); ветки задачи на remote нет; `.env` и `qa/` в merge нет, `.schemathesis/` в `.gitignore`; Actions run 50801889585 — success; tdd `none`, проверки — 19 passed два прогона подряд на свежем `payrecon-lane-c`, красный по каждому S1–S6; [[D-0022]], [[D-0023]] — выбор владельца
+929:| 2026-12-21 | 5.2 | accepted (штаб, A1–A8): merge `ddb37c4` в `origin/main` (дерево = `645e0f0`, ветка от `451754c`, 5 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env`, `qa/`, `docker-compose.local.yml` в merge нет; Actions gates 50805853218 и frontend 50805853221 — success; tdd `none`, проверки — сценарий 5.1 через nginx на стенде lane-b, `sk_test` в образе нет; строки ленты вживую — в 5.3 по [[D-0029]] (выбор владельца); `docs/frontend.md` дополнен; scratchpad `done`, 
+936:| 2026-12-21 | план | ускорение финала ([[D-0037]]): дорожка D — подготовка 8.1 сейчас в worktree `maddevs-lane-workflow`, финал 8.1 — после 7.1; 7.1 — после 4.2 параллельно 5.3 и 6.2, слияние — после них; граф, статус, промты 7.1 и 8.1 | этот файл |
+937:| 2026-12-21 | план | автоприёмка штабом и `/plan` без `/investigate` для 5.3, 6.2, 7.1 ([[D-0038]]): штаб опрашивает `origin/main`, принимает влитую подфазу и сразу запускает следующую по графу; облегчённое закрытие 4.2 и урезание объёма отвергнуты | этот файл |
+943:| 2026-12-22 | план | нагрузка сверх лесенки ([[D-0043]], владелец): исправление 6.3 — воркеры uvicorn у обоих API, ключ подписи demo-входа из env, соединения БД; 6.2 после влития 6.3 добавляет ступень 1000 и снимает лесенку заново; 7.1 сливается после 5.3, 6.2 и 6.3 | этот файл |
+944:| 2026-12-22 | 6.3 | done: `shop-api` 4 и `paymock-api` 2 воркера uvicorn (`HTTP_WORKERS`, фабрика `create_app_from_env`, логирование в воркере); ключ demo-входа — `DEMO_AUTH_SIGNING_SEED` (сид Ed25519 hex, `kid` из открытого ключа, без значения — отказ старта, значение в ошибке скрыто); `max_connections` 200, бюджет ≤ 185; по запросу штаба — `POSTGRES_POOL_TIMEOUT_S` 5 с и таймаут пула → 503 `overloaded` + `Retry-After` вместо 500/504 (стенд: пул 1+0 — 260×503, 0×5xx). Стенд `payrecon-lane-
+945:| 2026-12-22 | 6.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `37ab15d` в `origin/main` (дерево = `1578922`, ветка от `aadc7df`, 4 коммита, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет, сид подписи — только dev-значение с пометкой (`.env.example`, умолчание compose), без значения — отказ старта; Actions gates 50879269882 — success; tdd `none` по [[D-0043]] (набора `qa/` в worktree нет): гейты, acceptance 19 passed на стенде с воркерами, токен через 4 во
+946:| 2026-12-22 | план | лесенка 6.2 на 6.3: 1000 — FAIL (D1: 57014 → 500 на горячем счёте; D2: потолок ленты `paymock` ≈ 93 rps); владелец ([[D-0045]]): D1 — исправление 6.4 сейчас, D2 — в документацию 6.2 и 7.1, гейт ступени 1000 — 0 × 5xx и деньги целы, брошенные — в отчёт; 6.2 сливается после 6.4 и повторной лесенки | этот файл |
+309:Документация: открытые `null # не установлено` контракта — в «Журнал фаз»; docs — раздел «Как запустить проверки».
+310-
+311-```
+312-/investigate Подфаза 1.2 «/qa-install и каркас acceptance» глобального плана payrecon.
+313-
+314-Суть: подключить проект к центру тестирования `~/.claude/testing` командой `/qa-install` по живым сервисам и завести каркас приёмочного набора `tests/acceptance`, который проверяющий запускает без центра — на хосте только Docker.
+315-
+316-На входе: подфаза 1.1 закрыта — сервисы `services/shop` и `services/paymock` (health, ready, alembic-схемы `shop` и `paymock`), `docker-compose.yml` с postgres 18 и nats, CI гейтов. `.claude/testing.yml`, `qa/`, `GNUmakefile` нет; `/qa/` и `/GNUmakefile` уже в корневом `.gitignore`. Итоги 1.1 — `.claude/scratchpad-service-skeletons.md` (Decisions Log).
+317-
+318-Читать — только это:
+319-- План `.claude/knowledge/roadmap.md`: § «1.2 `/qa-install` и каркас acceptance», § «Сквозные правила (каждая подфаза)».
+320-- Решения: `.claude/knowledge/decisions/D-0007-acceptance-suite-in-repo.md` (два слоя: `qa/` локально по центру; `tests/acceptance` в git — чёрный ящик против compose, запуск контейнером, на хосте только Docker).
+321-- Открытые вопросы: `.claude/knowledge/open-issues.md` (отложенный `/qa-install`).
+--
+807:- План `.claude/knowledge/roadmap.md`: § «7.1 Документация сдачи», § «Допущения (переносятся в сдаточный документ в 7.1)», § «Блокеры и вопросы» (B10), § «Журнал фаз», § «Требования ТЗ → подфазы» (R9).
+808-- Решения — весь реестр `.claude/knowledge/decisions/README.md` (переносится выжимкой); особо `.claude/knowledge/decisions/D-0002-task-frame-time-and-prior-tooling.md`, `.claude/knowledge/decisions/D-0007-acceptance-suite-in-repo.md`, `.claude/knowledge/decisions/D-0009-embedded-payment-form-mock.md`, `.claude/knowledge/decisions/D-0010-payment-page-status-expiry.md`.
+809-- Система: `.claude/knowledge/system.md`, `.claude/knowledge/glossary.md`.
+810-- Репо: `docs/`, `docker-compose.yml`, `tests/acceptance`, `.env.example`.
+811-
+812-Выяснить: чего не хватает для запуска одной командой на чистой машине; какие допущения ещё не перенесены; что в `docs/` расходится с кодом; что проверяющему смотреть при поломке — по реальным логам и таблицам. Текст пишет агент `doc-writer` по брифингу; сверку с кодом и вердикт — сама сессия.
+813-
+814-Не входит: `workflow/` и экспорт сессий (8.1), приёмка из чистого клона (8.2).
+815-
+816-Готово: README проходится буквально из чистого каталога на этой машине; в `docs/` нет мёртвых ссылок и требований к `~/.claude`, `uv` или центру тестирования для проверяющего.
+817-
+818-Дальше: без `/investigate` и брифинга ([[D-0038]]) — план сразу в этой сессии: слаг `delivery-docs`, ветка `docs/delivery-docs` от `origin/main`, tdd `none`, риск low. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/con
+819-```
+--
+828:`workflow/decisions/` (решения D-* как есть); `workflow/roadmap.md` (план, промты, «Журнал фаз»);
+829-`workflow/evidence.md` (из `knowledge/evidence.md`, колонка «Транскрипт» — файл экспорта и строка);
+830-`workflow/agent-instructions/` (`CLAUDE.md`, `rules/` проекта); `workflow/qa-tests/` (`qa/int`, `qa/unit` для чтения,
+831-пометка «запускаются только в рабочем стенде автора»); `workflow/sessions/` (JSONL главных сессий и субагентов,
+832-включая штаб, неудачные попытки и смену подхода; `INDEX.md` и `INDEX.json` «файл → сессия → подфаза → роль → агент», у сессии — число решений владельца окном и субагентов по типам, [[D-0036]]).
+833-Сборка — скриптом в scratchpad (вне репо), снимок, а не перенос: `.claude/` остаётся локальным. Маскирование по
+834-[[D-0016]] — по всему `workflow/`, самопроверка до коммита: ноль совпадений по шаблонам. Ссылки на `~/.claude/...` —
+835-текстом с пометкой «локальный центр, не публикуется». Не публикуются: сырые scratchpad'ы, брифинги, handoff,
+836-`testing.yml`, стенд, снимки центров.
+837-Готово, когда: `workflow/` влит в `main`, самопроверка маски — ноль совпадений, корневой README ведёт в `workflow/`.
+838:Документация: «Журнал фаз».
+839-
+840-```
+841-/investigate Подфаза 8.1 «Workflow и экспорт сессий» глобального плана payrecon.
+842-
+843-Суть: раздел ТЗ «Что приложить» о работе с AI-агентами. В публичный репо кладётся отобранный процесс — каталог `workflow/` — и полный экспорт сессий: запросы, ответы, вызовы инструментов и результаты, включая неудачные попытки и смену подхода; какой файл к какому агенту относится. Конфиденциальное и сведения о третьих лицах замаскированы метками с сохранением последовательности, контекста и полноты. Корень репо уже собран для ревьюера (7.1); `workflow/` — вторая дверь README.
+844-
+845-Как идёт ([[D-0037]]): две части одной scratchpad `workflow-export`. **Подготовка — сейчас, дорожка D**, worktree `/home/<user>/projects/maddevs-lane-workflow` (`.claude` — симлинк на базу основного каталога): исследование, план, скрипты маскирования, индекса сессий и сборки `workflow/` в `/home/<user>/projects/maddevs/.claude/tools/workflow-export/` (на диске, вне репо и вне git знания), пробный прогон в каталог вне репо (`/tmp/claude-1000/workflow-dry/` или scratchpad сессии) и самопро
+846-
+847-Читать — только это:
+848-- План `.claude/knowledge/roadmap.md`: § «8.1 Workflow и экспорт сессий», § «Как пользоваться», § «Штаб: приёмка подфазы».
+849-- Решения: `.claude/knowledge/decisions/D-0019-curated-workflow-publication.md` (состав `workflow/`, что не публикуется), `.claude/knowledge/decisions/D-0016-sessions-export-masked-in-repo.md` (маскирование, публичный репо, лимиты GitHub), `.claude/knowledge/decisions/D-0036-agents-role-sessions-vs-subagents.md` (позиция владельца о роли агентов — раздел `workflow/README.md` и счётчики субагентов в индексе).
+850-- Источники снимка: `.claude/knowledge/decisions/`, `.claude/knowledge/roadmap.md`, `.claude/knowledge/evidence.md`, `.claude/CLAUDE.md`, `.claude/rules/`, `qa/int/`, `qa/unit/`.
+--
+875:Документация: протокол приёмки — в docs; итог — «Журнал фаз», финальная строка.
+876-
+877-```
+878-/investigate Подфаза 8.2 «Приёмка глазами рекрутера и передача» глобального плана payrecon.
+879-
+880-Суть: финал. Принять сдачу так, как её примет проверяющий: только содержимое git и Docker на хосте — без `~/.claude/testing`, `qa/`, `uv`, локальных `.env`, кэшей и образов проекта; рабочее дерево `/home/<user>/projects/maddevs` не используется. Клон `origin/main` в новый каталог `/home/<user>/projects/payrecon-acceptance`; шаги README буквально; `docker compose up --build` с чистыми томами; основной сценарий руками в браузере; `tests/acceptance` контейнером; `workflow/` глазами ревьюера
+881-
+882-На входе: закрыты 1.1–8.1; README, `docs/`, `tests/acceptance`, `workflow/` в `origin/main`; скрипт маскирования 8.1 — путь в `.claude/scratchpad-workflow-export.md`.
+883-
+884-Читать — только это:
+885-- План `.claude/knowledge/roadmap.md`: § «8.2 Приёмка глазами рекрутера и передача», § «Требования ТЗ → подфазы» (R1–R9).
+886-- Решения: `.claude/knowledge/decisions/D-0007-acceptance-suite-in-repo.md` (на хосте только Docker), `.claude/knowledge/decisions/D-0016-sessions-export-masked-in-repo.md`, `.claude/knowledge/decisions/D-0019-curated-workflow-publication.md`.
+887-- Репо в клоне: README, `docs/`, `docker-compose.yml`, `tests/acceptance`, `workflow/`.
+--
+898:## Журнал фаз
+899-
+900-| Дата | Подфаза | Что | Ссылка |
+901-|---|---|---|---|
+902-| 2026-12-21 | план | глобальный план: 8 фаз, 14 подфаз; решения D-0001…D-0008 | этот файл |
+903-| 2026-12-21 | план | промты переписаны самодостаточными: суть, вход, «Читать — только это» с точными ссылками, готовность, параметры `/plan`; без плейсхолдеров | этот файл |
+904-| 2026-12-21 | план | Stripe test mode пересмотрен и отвергнут, мок остаётся; порт оператора — по форме PaymentIntents/Events ([[D-0009]]) | этот файл |
+905-| 2026-12-21 | план | платёжная страница сверена с ТЗ: два уровня статуса, истечение, Idempotency-Key ([[D-0010]]) | этот файл |
+906-| 2026-12-21 | план | оценки в человеко-часах сняты; форма карты встроена в страницу магазина ([[D-0009]] вместо [[D-0003]]); B11–B14 из сверки с центром архитектуры | этот файл |
+907-| 2026-12-21 | 1.1 | done: сервисы `shop` и `paymock` (роль `api`, health/ready, пустая ревизия своей схемы), import-linter на оба (`4 kept`, пробы нарушений ломают контракты), `docker-compose.yml` (postgres 18, nats JetStream, одноразовые миграции, api на 8000/8001), CI гейтов; merge `f5f9739` — Actions failure: у `setup-uv` нет тега `v10`, fix `82b04b4` (пин на коммит v10.4.2) — Actions success, run 50751076734 | `.claude/scratchpad-service-skeletons.md` § Decisions Log |
+908-| 2026-12-21 | 1.1 | accepted (штаб, A1–A8): merge `f5f9739` + fix `82b04b4` в `origin/main`, ветки задач на remote нет; Actions run 50751076734 — success; плейсхолдеров каркаса нет; доказательства гейтов, проб import-linter и compose (health/ready 200, ready 503 без postgres) — в Decisions Log scratchpad; `kb check` зелёный | `.claude/scratchpad-service-skeletons.md` |
+909-| 2026-12-21 | 1.2 | done: контракт `.claude/testing.yml` (kit 3.8.1), `qa/` и стенд `payrecon-qa` (`qa-shop` 18481, `qa-paymock` 18482, БД 15481, NATS; один qa-образ из корневого `uv.lock`) — `make stand-up` healthy, `kit-selftest` 35 passed; `make migrate-check` — ожидаемый красный «head migrations created no table» по [[D-0011]], зелёный переносится в «Готово» 2.1, отзыв в inbox центра; `tests/acceptance` smoke (health/ready обоих сервисов) — 4 passed контейнером, красный при остановленно
+910-| 2026-12-21 | 1.2 | accepted (штаб, A1–A8): merge `8458a95` в `origin/main`, ветки задачи на remote нет, `qa/` и `GNUmakefile` вне git; Actions run 50756766423 — success; доказательства stand-up, kit-selftest 35 passed, acceptance 4 passed и красный без paymock — в Decisions Log scratchpad; отступления от «Готово» оформлены решениями владельца: красный `migrate-check` — [[D-0011]] (зелёный перенесён в «Готово» 2.1), слияние без `make verify` — [[D-0012]] (verify proven обязателен с 2.1); B2
+| 2026-12-22 | 5.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `aadc7df` в `origin/main` (дерево = `c7a86a2`, ветка от `70dcbf9`, 7 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env`, `qa/`, `docker-compose.local.yml` в merge нет — только `frontend/.env.example` и умолчания dev-сервера Vite с публичными dev-ключами (как в корневом `.env.example`), в `dist` и образе ключей нет — проверка в CI фронта; Actions gates 50870191766 и frontend 50870191620 — success; tdd `none`, проверки — демо R3/R4 и оплата со строками ленты headless в двух вкладках на dev и контейнере; 
+| 2026-12-22 | план | нагрузка сверх лесенки ([[D-0043]], владелец): исправление 6.3 — воркеры uvicorn у обоих API, ключ подписи demo-входа из env, соединения БД; 6.2 после влития 6.3 добавляет ступень 1000 и снимает лесенку заново; 7.1 сливается после 5.3, 6.2 и 6.3 | этот файл |
+| 2026-12-22 | 6.3 | done: `shop-api` 4 и `paymock-api` 2 воркера uvicorn (`HTTP_WORKERS`, фабрика `create_app_from_env`, логирование в воркере); ключ demo-входа — `DEMO_AUTH_SIGNING_SEED` (сид Ed25519 hex, `kid` из открытого ключа, без значения — отказ старта, значение в ошибке скрыто); `max_connections` 200, бюджет ≤ 185; по запросу штаба — `POSTGRES_POOL_TIMEOUT_S` 5 с и таймаут пула → 503 `overloaded` + `Retry-After` вместо 500/504 (стенд: пул 1+0 — 260×503, 0×5xx). Стенд `payrecon-lane-scale`: acceptance 19 passed; 50 запросов одним токеном — 50×200, соединения по 4 воркерам 17/14/12/10; 
+| 2026-12-22 | 6.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `37ab15d` в `origin/main` (дерево = `1578922`, ветка от `aadc7df`, 4 коммита, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет, сид подписи — только dev-значение с пометкой (`.env.example`, умолчание compose), без значения — отказ старта; Actions gates 50879269882 — success; tdd `none` по [[D-0043]] (набора `qa/` в worktree нет): гейты, acceptance 19 passed на стенде с воркерами, токен через 4 воркера 50×200, рестарт — тот же токен 50×200, таймаут пула → 503 (0×5xx); [[D-0043]], [[D-0044]] — выбор 
+| 2026-12-22 | план | лесенка 6.2 на 6.3: 1000 — FAIL (D1: 57014 → 500 на горячем счёте; D2: потолок ленты `paymock` ≈ 93 rps); владелец ([[D-0045]]): D1 — исправление 6.4 сейчас, D2 — в документацию 6.2 и 7.1, гейт ступени 1000 — 0 × 5xx и деньги целы, брошенные — в отчёт; 6.2 сливается после 6.4 и повторной лесенки | этот файл |
+45:- {id: s6, text: 'Стенд payrecon-lane-scale: acceptance, 50 запросов одним токеном (0×401, разные воркеры), рестарт shop-api, короткий замер 1 vs N воркеров, стенд вниз', done: true, done_at: '2026-12-21T19:17:32Z'}
+124:**s6 — проверка (стенд `payrecon-lane-scale`, `.env` worktree: проект, `IMAGE_TAG=lane-scale`, порты 35432/34222/38222/

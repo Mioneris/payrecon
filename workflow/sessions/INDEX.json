@@ -1,0 +1,2021 @@
+{
+ "sessions": [
+  {
+   "lane": "maddevs",
+   "sid": "c48b63f7-fa34-408f-be61-2ade39c5d1f9",
+   "phase": "—",
+   "role": "штаб",
+   "slug": null,
+   "first_message": "/model",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T05:44:09.982Z",
+   "end_utc": "2026-12-21T20:19:37.520Z",
+   "lines": 5524,
+   "bytes": 12547080,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 5524,
+     "bytes": 12547080
+    }
+   ],
+   "windows": {
+    "calls": 16,
+    "answered": 16
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [
+    {
+     "line": 1547,
+     "trigger": "manual",
+     "preTokens": 371123,
+     "postTokens": 27155
+    },
+    {
+     "line": 3339,
+     "trigger": "manual",
+     "preTokens": 334054,
+     "postTokens": 29217
+    }
+   ],
+   "compact_summaries": [
+    1549,
+    3341
+   ],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/c48b63f7-fa34-408f-be61-2ade39c5d1f9.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "390fd9c7-c32f-4274-8dfe-fef8d62004bf",
+   "phase": "—",
+   "role": "пустая (только /model)",
+   "slug": null,
+   "first_message": "",
+   "first_message_line": null,
+   "start_utc": "2026-12-21T06:58:51.600Z",
+   "end_utc": "2026-12-21T06:58:51.600Z",
+   "lines": 10,
+   "bytes": 3038,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 10,
+     "bytes": 3038
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/390fd9c7-c32f-4274-8dfe-fef8d62004bf.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "ec620ee8-e30a-4318-b410-85c884ac4e15",
+   "phase": "1.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 1.1 «Каркас двух сервисов, dev-compose, CI» глобального плана payrecon. Суть: завести два живых, пока пустых сервиса по канону — `shop` (магазин) и `paymock` (мок платёжного опера",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T07:01:31.815Z",
+   "end_utc": "2026-12-21T07:22:43.213Z",
+   "lines": 497,
+   "bytes": 1575891,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 497,
+     "bytes": 1575891
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/ec620ee8-e30a-4318-b410-85c884ac4e15.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "4f3b0c0d-efe3-4cd6-b75c-daa5861bf556",
+   "phase": "1.1",
+   "role": "реализация",
+   "slug": "service-skeletons",
+   "first_message": "/continue .claude/scratchpad-service-skeletons.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T07:08:40.912Z",
+   "end_utc": "2026-12-21T07:27:13.729Z",
+   "lines": 660,
+   "bytes": 1621291,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 660,
+     "bytes": 1621291
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/4f3b0c0d-efe3-4cd6-b75c-daa5861bf556.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "9fc69fb0-5421-4f6a-b937-6c80ae8a0ea6",
+   "phase": "1.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 1.2 «/qa-install и каркас acceptance» глобального плана payrecon. Суть: подключить проект к центру тестирования `~/.claude/testing` командой `/qa-install` по живым сервисам и заве",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T07:29:56.428Z",
+   "end_utc": "2026-12-21T07:46:24.265Z",
+   "lines": 584,
+   "bytes": 1897182,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 584,
+     "bytes": 1897182
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "maddevs/9fc69fb0-5421-4f6a-b937-6c80ae8a0ea6/subagents/agent-af6fe3fd851615662.jsonl",
+     "description": "Extract qa.mk stand mechanics",
+     "call_line": 214,
+     "lines": 125
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 2,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/9fc69fb0-5421-4f6a-b937-6c80ae8a0ea6.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "a1c5844d-4197-4983-8d3a-10c461570983",
+   "phase": "1.2",
+   "role": "реализация",
+   "slug": "qa-install-acceptance",
+   "first_message": "/continue .claude/scratchpad-qa-install-acceptance.md",
+   "first_message_line": 7,
+   "start_utc": "2026-12-21T07:50:08.614Z",
+   "end_utc": "2026-12-21T08:05:32.916Z",
+   "lines": 830,
+   "bytes": 1924662,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 830,
+     "bytes": 1924662
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/a1c5844d-4197-4983-8d3a-10c461570983.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "a76c79b1-6198-49ac-9fbf-36cf4da94dce",
+   "phase": "2.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 2.1 «Покупатель, demo-вход, каталог, заказы» глобального плана payrecon. Суть: в сервисе `shop` — покупатели и их счета, demo-вход с JWT кита, каталог товаров сидом и заказы из то",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T08:11:29.055Z",
+   "end_utc": "2026-12-21T08:21:29.121Z",
+   "lines": 632,
+   "bytes": 1968994,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 632,
+     "bytes": 1968994
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "maddevs/a76c79b1-6198-49ac-9fbf-36cf4da94dce/subagents/agent-a13220e64d42221e9.jsonl",
+     "description": "Canon and orders reference extraction",
+     "call_line": 113,
+     "lines": 55
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/a76c79b1-6198-49ac-9fbf-36cf4da94dce.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "face1a72-7d75-4a48-8202-207ec493b91e",
+   "phase": "2.1",
+   "role": "тесты red (S1)",
+   "slug": "customers-catalog-orders",
+   "first_message": "/test red=.claude/scratchpad-customers-catalog-orders.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T08:21:45.657Z",
+   "end_utc": "2026-12-21T08:31:16.516Z",
+   "lines": 735,
+   "bytes": 1835211,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 735,
+     "bytes": 1835211
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/face1a72-7d75-4a48-8202-207ec493b91e.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "6e3e0e83-5718-46e6-aa92-057017f5d48f",
+   "phase": "2.1",
+   "role": "реализация",
+   "slug": "customers-catalog-orders",
+   "first_message": "/continue .claude/scratchpad-customers-catalog-orders.md ▀▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀▀▀▀▄ ▀▀▀▀▀▀▀▀▀▀▄",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T08:31:49.062Z",
+   "end_utc": "2026-12-21T09:07:09.871Z",
+   "lines": 1125,
+   "bytes": 2745648,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1125,
+     "bytes": 2745648
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/6e3e0e83-5718-46e6-aa92-057017f5d48f.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "1f9f277e-fcf2-4eac-9434-6d3d8e5e9d23",
+   "phase": "2.1",
+   "role": "тесты закрытие (S3)",
+   "slug": "customers-catalog-orders",
+   "first_message": "/test transfer=.claude/scratchpad-customers-catalog-orders.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T08:47:26.986Z",
+   "end_utc": "2026-12-21T09:07:09.310Z",
+   "lines": 1212,
+   "bytes": 2376034,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1212,
+     "bytes": 2376034
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/1f9f277e-fcf2-4eac-9434-6d3d8e5e9d23.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "281150e8-ebbd-4595-8ebe-14478b62b1ae",
+   "phase": "2.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 2.2 «Счёт, леджер, оплата заказа из баланса» глобального плана payrecon. Суть: ядро денег в `shop` и проверка ТЗ «при 100 USD две одновременные оплаты разных заказов по 80 USD — п",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T09:08:34.344Z",
+   "end_utc": "2026-12-21T09:41:11.852Z",
+   "lines": 602,
+   "bytes": 1903870,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 602,
+     "bytes": 1903870
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "maddevs/281150e8-ebbd-4595-8ebe-14478b62b1ae/subagents/agent-a990261cdfccf987e.jsonl",
+     "description": "Trace shop code for ledger subphase",
+     "call_line": 73,
+     "lines": 139
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 2,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/281150e8-ebbd-4595-8ebe-14478b62b1ae.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "c51c4475-7f1c-4153-8985-13a6324601ee",
+   "phase": "2.2",
+   "role": "тесты red (S1)",
+   "slug": "ledger-order-payment",
+   "first_message": "/test red=.claude/scratchpad-ledger-order-payment.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T09:28:18.781Z",
+   "end_utc": "2026-12-21T09:45:07.394Z",
+   "lines": 830,
+   "bytes": 2064823,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 830,
+     "bytes": 2064823
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/c51c4475-7f1c-4153-8985-13a6324601ee.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "2d503071-21ad-4e19-8a64-eb8ea4ff6d10",
+   "phase": "2.2",
+   "role": "реализация",
+   "slug": "ledger-order-payment",
+   "first_message": "/continue .claude/scratchpad-ledger-order-payment.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T09:44:50.760Z",
+   "end_utc": "2026-12-21T09:55:54.125Z",
+   "lines": 863,
+   "bytes": 2087390,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 863,
+     "bytes": 2087390
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/2d503071-21ad-4e19-8a64-eb8ea4ff6d10.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "124bba42-231a-44b9-9c7f-91819615d9f8",
+   "phase": "2.2",
+   "role": "тесты закрытие (S3)",
+   "slug": "ledger-order-payment",
+   "first_message": "/test transfer=.claude/scratchpad-ledger-order-payment.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T09:55:25.911Z",
+   "end_utc": "2026-12-21T10:22:19.055Z",
+   "lines": 1023,
+   "bytes": 2301418,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1023,
+     "bytes": 2301418
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/124bba42-231a-44b9-9c7f-91819615d9f8.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "64093234-17c5-4d4c-941e-09a9145c43f4",
+   "phase": "3.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 3.1 «Платежи, подтверждение картой, список операций» глобального плана payrecon. Суть: в сервисе `paymock` — оператор принимает платёж, подтверждает его тестовой картой из браузер",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T10:23:24.575Z",
+   "end_utc": "2026-12-21T10:50:45.776Z",
+   "lines": 730,
+   "bytes": 2418943,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 730,
+     "bytes": 2418943
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "maddevs/64093234-17c5-4d4c-941e-09a9145c43f4/subagents/agent-a539baf00292f9860.jsonl",
+     "description": "Explore paymock and kit code",
+     "call_line": 74,
+     "lines": 107
+    },
+    {
+     "type": "docs-scout",
+     "file": "maddevs/64093234-17c5-4d4c-941e-09a9145c43f4/subagents/agent-abacf123a6cc19c3f.jsonl",
+     "description": "Stripe PaymentIntents/Events form",
+     "call_line": 75,
+     "lines": 40
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 1,
+    "docs-scout": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 3,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/64093234-17c5-4d4c-941e-09a9145c43f4.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "d4749f57-94ed-4405-ad32-550942a8c646",
+   "phase": "3.1",
+   "role": "тесты red (S1)",
+   "slug": "paymock-payments",
+   "first_message": "/test red=.claude/scratchpad-paymock-payments.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T10:51:34.820Z",
+   "end_utc": "2026-12-21T11:32:55.518Z",
+   "lines": 1163,
+   "bytes": 2827479,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1163,
+     "bytes": 2827479
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/d4749f57-94ed-4405-ad32-550942a8c646.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "a4211377-d66c-41d8-b12d-0012ddd39c5a",
+   "phase": "3.1",
+   "role": "реализация",
+   "slug": "paymock-payments",
+   "first_message": "/continue .claude/scratchpad-paymock-payments.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T11:06:53.587Z",
+   "end_utc": "2026-12-21T11:26:42.522Z",
+   "lines": 1481,
+   "bytes": 3424249,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1481,
+     "bytes": 3424249
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [
+    {
+     "type": "doc-writer",
+     "file": "maddevs/a4211377-d66c-41d8-b12d-0012ddd39c5a/subagents/agent-a18786f8d0587b09e.jsonl",
+     "description": "QA delta doc for shop lists",
+     "call_line": 1234,
+     "lines": 76
+    },
+    {
+     "type": "doc-writer",
+     "file": "maddevs/a4211377-d66c-41d8-b12d-0012ddd39c5a/subagents/agent-a85d36f06101afa55.jsonl",
+     "description": "API delta doc for shop lists",
+     "call_line": 1203,
+     "lines": 71
+    }
+   ],
+   "subagents_by_type": {
+    "doc-writer": 2
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/a4211377-d66c-41d8-b12d-0012ddd39c5a.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "01920e08-0f27-4a26-979f-a9527d924c42",
+   "phase": "3.1",
+   "role": "тесты закрытие (S3)",
+   "slug": "paymock-payments",
+   "first_message": "/test transfer=.claude/scratchpad-paymock-payments.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T11:26:43.762Z",
+   "end_utc": "2026-12-21T11:50:50.651Z",
+   "lines": 1345,
+   "bytes": 3038657,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1345,
+     "bytes": 3038657
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/01920e08-0f27-4a26-979f-a9527d924c42.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "9ef60e3c-b55c-4389-aa2e-b33740ecd92e",
+   "phase": "3.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 3.2 «Вебхуки, доставка с повторами, панель сбоев» глобального плана payrecon. Суть: второй канал сведений оператора — вебхуки со сбоями по заказу, как у настоящего оператора, плюс",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T11:52:18.267Z",
+   "end_utc": "2026-12-21T12:16:21.310Z",
+   "lines": 1069,
+   "bytes": 3183589,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1069,
+     "bytes": 3183589
+    }
+   ],
+   "windows": {
+    "calls": 3,
+    "answered": 3
+   },
+   "subagents": [
+    {
+     "type": "refs-scout",
+     "file": "maddevs/9ef60e3c-b55c-4389-aa2e-b33740ecd92e/subagents/agent-a6c408e8484b14c94.jsonl",
+     "description": "External best practice outbox/webhooks",
+     "call_line": 399,
+     "lines": 74
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/9ef60e3c-b55c-4389-aa2e-b33740ecd92e/subagents/agent-adc22a80661ebd301.jsonl",
+     "description": "Sweep stand, shop roles, deps",
+     "call_line": 118,
+     "lines": 131
+    }
+   ],
+   "subagents_by_type": {
+    "refs-scout": 1,
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 2,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/9ef60e3c-b55c-4389-aa2e-b33740ecd92e.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "4f5841f5-2d63-4cd1-b369-4e9f4c513dc4",
+   "phase": "5.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 5.1 «SPA: каркас, вход, каталог, заказы, форма карты» глобального плана payrecon. Суть: дорожка B параллельной реализации — SPA растёт рядом с бэкендом. Vite + React + TypeScript ",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T11:54:01.178Z",
+   "end_utc": "2026-12-21T12:14:14.065Z",
+   "lines": 757,
+   "bytes": 2254807,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 757,
+     "bytes": 2254807
+    }
+   ],
+   "windows": {
+    "calls": 3,
+    "answered": 3
+   },
+   "subagents": [
+    {
+     "type": "docs-scout",
+     "file": "lane-spa/4f5841f5-2d63-4cd1-b369-4e9f4c513dc4/subagents/agent-a372d8795de54f3ab.jsonl",
+     "description": "Vite/React/TS docs via Context7",
+     "call_line": 158,
+     "lines": 97
+    },
+    {
+     "type": "Explore",
+     "file": "lane-spa/4f5841f5-2d63-4cd1-b369-4e9f4c513dc4/subagents/agent-acd01347c727c94a7.jsonl",
+     "description": "Backend contract facts for SPA",
+     "call_line": 157,
+     "lines": 85
+    }
+   ],
+   "subagents_by_type": {
+    "docs-scout": 1,
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/lane-spa/4f5841f5-2d63-4cd1-b369-4e9f4c513dc4.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-acceptance",
+   "sid": "cabbe058-2115-4935-b395-59d8932a7c9e",
+   "phase": "6.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 6.1 «Acceptance: каркас, сценарии без пополнения, инструмент нагрузки» глобального плана payrecon. Суть: дорожка C параллельной реализации — доказательства для проверяющего без це",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T11:54:05.125Z",
+   "end_utc": "2026-12-21T12:11:54.784Z",
+   "lines": 642,
+   "bytes": 2105101,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 642,
+     "bytes": 2105101
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "lane-acceptance/cabbe058-2115-4935-b395-59d8932a7c9e/subagents/agent-a6b67d083e55a1c46.jsonl",
+     "description": "Map shop/paymock HTTP contracts",
+     "call_line": 122,
+     "lines": 102
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-acceptance/cabbe058-2115-4935-b395-59d8932a7c9e.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-acceptance",
+   "sid": "339ff2c5-069e-41ba-b40d-93e0973dbcdc",
+   "phase": "6.1",
+   "role": "реализация",
+   "slug": "acceptance-harness",
+   "first_message": "/continue .claude/scratchpad-acceptance-harness.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T12:11:49.123Z",
+   "end_utc": "2026-12-21T12:38:39.484Z",
+   "lines": 933,
+   "bytes": 2162688,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 933,
+     "bytes": 2162688
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-acceptance/339ff2c5-069e-41ba-b40d-93e0973dbcdc.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "5144b295-632b-422d-b003-d132a825057d",
+   "phase": "5.1",
+   "role": "реализация",
+   "slug": "spa-core",
+   "first_message": "/continue .claude/scratchpad-spa-core.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T12:14:10.803Z",
+   "end_utc": "2026-12-21T12:34:25.211Z",
+   "lines": 1125,
+   "bytes": 3069457,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1125,
+     "bytes": 3069457
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-spa/5144b295-632b-422d-b003-d132a825057d.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "9ab84e2c-03b0-435c-93be-c59bcf3398c0",
+   "phase": "3.2",
+   "role": "тесты red (S1)",
+   "slug": "paymock-webhooks",
+   "first_message": "/test red=.claude/scratchpad-paymock-webhooks.md",
+   "first_message_line": 10,
+   "start_utc": "2026-12-21T12:16:20.215Z",
+   "end_utc": "2026-12-21T12:34:32.758Z",
+   "lines": 942,
+   "bytes": 2377730,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 942,
+     "bytes": 2377730
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/9ab84e2c-03b0-435c-93be-c59bcf3398c0.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "1fa4f61c-1332-4218-99a2-5f5ee4d70515",
+   "phase": "3.2",
+   "role": "реализация",
+   "slug": "paymock-webhooks",
+   "first_message": "/continue .claude/scratchpad-paymock-webhooks.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T12:34:26.747Z",
+   "end_utc": "2026-12-21T13:14:58.107Z",
+   "lines": 1749,
+   "bytes": 4099947,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1749,
+     "bytes": 4099947
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "doc-writer",
+     "file": "maddevs/1fa4f61c-1332-4218-99a2-5f5ee4d70515/subagents/agent-a738bb87b3651224e.jsonl",
+     "description": "API-документ панели сбоев",
+     "call_line": 1328,
+     "lines": 99
+    },
+    {
+     "type": "doc-writer",
+     "file": "maddevs/1fa4f61c-1332-4218-99a2-5f5ee4d70515/subagents/agent-a959c791584cb1a69.jsonl",
+     "description": "QA-документ панели сбоев",
+     "call_line": 1329,
+     "lines": 116
+    }
+   ],
+   "subagents_by_type": {
+    "doc-writer": 2
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/1fa4f61c-1332-4218-99a2-5f5ee4d70515.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "0e590f92-7c32-4f16-a006-26bae8fe9782",
+   "phase": "5.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 5.2 «SPA: история, контейнер, CI фронта» глобального плана payrecon. Суть: дорожка B. История в SPA (требование ТЗ R6): доступный остаток, лента проводок с причиной (заказ или поп",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T12:37:40.104Z",
+   "end_utc": "2026-12-21T12:49:40.057Z",
+   "lines": 662,
+   "bytes": 1899741,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 662,
+     "bytes": 1899741
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-spa/0e590f92-7c32-4f16-a006-26bae8fe9782.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "babf845c-efd6-4853-9d31-8591f2737122",
+   "phase": "5.2",
+   "role": "реализация",
+   "slug": "spa-history",
+   "first_message": "/continue .claude/scratchpad-spa-history.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T12:49:34.932Z",
+   "end_utc": "2026-12-21T13:00:36.281Z",
+   "lines": 689,
+   "bytes": 2165663,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 689,
+     "bytes": 2165663
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-spa/babf845c-efd6-4853-9d31-8591f2737122.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "28af1e20-1b43-4879-9c24-f5ce48c446b6",
+   "phase": "3.2",
+   "role": "тесты закрытие (S3)",
+   "slug": "paymock-webhooks",
+   "first_message": "/test transfer=.claude/scratchpad-paymock-webhooks.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T13:14:46.744Z",
+   "end_utc": "2026-12-21T13:58:20.112Z",
+   "lines": 1662,
+   "bytes": 3446009,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1662,
+     "bytes": 3446009
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/28af1e20-1b43-4879-9c24-f5ce48c446b6.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "307ab0b5-e81f-45e5-b3ad-65734746d853",
+   "phase": "4.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 4.1 «Пополнение end-to-end: инициация, статус, приём вебхука» глобального плана payrecon. Суть: требования ТЗ R1 и R2 — покупатель пополняет баланс, подтверждённое пополнение дост",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T13:59:56.929Z",
+   "end_utc": "2026-12-21T14:21:13.034Z",
+   "lines": 905,
+   "bytes": 3078560,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 905,
+     "bytes": 3078560
+    }
+   ],
+   "windows": {
+    "calls": 3,
+    "answered": 3
+   },
+   "subagents": [
+    {
+     "type": "Explore",
+     "file": "maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853/subagents/agent-a17b2fb16836196d2.jsonl",
+     "description": "Explore paymock, kit and stand",
+     "call_line": 83,
+     "lines": 140
+    },
+    {
+     "type": "docs-scout",
+     "file": "maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853/subagents/agent-a4db54ad1f4b2dc45.jsonl",
+     "description": "FastAPI raw-body webhook docs",
+     "call_line": 604,
+     "lines": 71
+    },
+    {
+     "type": "web-fetch",
+     "file": "maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853/subagents/agent-a5fcb2c8624a4688d.jsonl",
+     "description": "Read Stripe and Standard Webhooks",
+     "call_line": 468,
+     "lines": 41
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853/subagents/agent-a6769c195b0af858b.jsonl",
+     "description": "Explore shop service for top-up",
+     "call_line": 82,
+     "lines": 104
+    },
+    {
+     "type": "refs-scout",
+     "file": "maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853/subagents/agent-afd176f37bac0067f.jsonl",
+     "description": "External refs: webhooks, Idempotency-Key",
+     "call_line": 337,
+     "lines": 51
+    }
+   ],
+   "subagents_by_type": {
+    "Explore": 2,
+    "docs-scout": 1,
+    "web-fetch": 1,
+    "refs-scout": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/307ab0b5-e81f-45e5-b3ad-65734746d853.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "9de3bec9-d10b-4a0f-a807-a9cb62c77cf9",
+   "phase": "4.1",
+   "role": "тесты red (S1)",
+   "slug": "top-up-webhook",
+   "first_message": "/test red=.claude/scratchpad-top-up-webhook.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T14:21:07.141Z",
+   "end_utc": "2026-12-21T14:38:56.059Z",
+   "lines": 1045,
+   "bytes": 2766990,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1045,
+     "bytes": 2766990
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/9de3bec9-d10b-4a0f-a807-a9cb62c77cf9.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "3ad72b00-4066-4c68-93d3-7dd226836755",
+   "phase": "4.1",
+   "role": "реализация",
+   "slug": "top-up-webhook",
+   "first_message": "/continue .claude/scratchpad-top-up-webhook.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T14:38:44.791Z",
+   "end_utc": "2026-12-21T15:01:19.633Z",
+   "lines": 1612,
+   "bytes": 4074487,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1612,
+     "bytes": 4074487
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [
+    {
+     "type": "doc-writer",
+     "file": "maddevs/3ad72b00-4066-4c68-93d3-7dd226836755/subagents/agent-aa8bd980b899b5dce.jsonl",
+     "description": "API doc for shop top-ups",
+     "call_line": 1202,
+     "lines": 98
+    },
+    {
+     "type": "doc-writer",
+     "file": "maddevs/3ad72b00-4066-4c68-93d3-7dd226836755/subagents/agent-ab85ad938231ac5c8.jsonl",
+     "description": "QA doc for shop top-ups",
+     "call_line": 1226,
+     "lines": 115
+    }
+   ],
+   "subagents_by_type": {
+    "doc-writer": 2
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/3ad72b00-4066-4c68-93d3-7dd226836755.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "636c5a75-5298-4f90-8295-f667b69df3fe",
+   "phase": "4.1",
+   "role": "тесты закрытие (S3)",
+   "slug": "top-up-webhook",
+   "first_message": "/test transfer=.claude/scratchpad-top-up-webhook.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T15:01:08.702Z",
+   "end_utc": "2026-12-21T16:21:58.647Z",
+   "lines": 1176,
+   "bytes": 2709194,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1176,
+     "bytes": 2709194
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [
+    {
+     "line": 1143,
+     "trigger": "auto",
+     "preTokens": 232954,
+     "postTokens": 22867
+    }
+   ],
+   "compact_summaries": [
+    1145
+   ],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/636c5a75-5298-4f90-8295-f667b69df3fe.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "788ef5f1-6f43-471f-8ff2-a70dacc589f7",
+   "phase": "4.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 4.2 «Сверка: периодическая и ручная, восстановленные операции, поздний вебхук» глобального плана payrecon. Суть: требования ТЗ R3 и R4 — магазин получает сведения об операциях отд",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T15:28:49.929Z",
+   "end_utc": "2026-12-21T15:59:16.062Z",
+   "lines": 1119,
+   "bytes": 3255820,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1119,
+     "bytes": 3255820
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [
+    {
+     "type": "docs-scout",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-a1237ec1e3dca0cd8.jsonl",
+     "description": "Starlette disconnect and timeouts",
+     "call_line": 502,
+     "lines": 67
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-a31e71509b4808dd6.jsonl",
+     "description": "QA stand, compose, verify",
+     "call_line": 139,
+     "lines": 119
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-a57ed7813cbf3d164.jsonl",
+     "description": "QA contract facts for plan",
+     "call_line": 687,
+     "lines": 168
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-a78dd3958bfe05b1e.jsonl",
+     "description": "Paymock feed, faults, kit scheduling",
+     "call_line": 138,
+     "lines": 132
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-afa1c0feaa95f5f23.jsonl",
+     "description": "Shop service state after 4.1",
+     "call_line": 137,
+     "lines": 172
+    },
+    {
+     "type": "refs-scout",
+     "file": "maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7/subagents/agent-afcc652deb08746a4.jsonl",
+     "description": "External refs for manual run API",
+     "call_line": 440,
+     "lines": 86
+    }
+   ],
+   "subagents_by_type": {
+    "docs-scout": 1,
+    "Explore": 4,
+    "refs-scout": 1
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 5,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/788ef5f1-6f43-471f-8ff2-a70dacc589f7.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "c57180e4-8daa-4267-9609-38ccbaf4e68c",
+   "phase": "4.2",
+   "role": "тесты red (S1)",
+   "slug": "reconciliation",
+   "first_message": "/test red=.claude/scratchpad-reconciliation.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T15:59:09.405Z",
+   "end_utc": "2026-12-21T16:14:10.043Z",
+   "lines": 919,
+   "bytes": 2452318,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 919,
+     "bytes": 2452318
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/c57180e4-8daa-4267-9609-38ccbaf4e68c.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "9161e00f-c44c-45fb-9cfe-5f1ebe0ea08f",
+   "phase": "4.2",
+   "role": "реализация",
+   "slug": "reconciliation",
+   "first_message": "/continue .claude/scratchpad-reconciliation.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T16:14:06.438Z",
+   "end_utc": "2026-12-21T16:58:11.933Z",
+   "lines": 1898,
+   "bytes": 4338479,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1898,
+     "bytes": 4338479
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "doc-writer",
+     "file": "maddevs/9161e00f-c44c-45fb-9cfe-5f1ebe0ea08f/subagents/agent-a2264916a72e04f73.jsonl",
+     "description": "doc-api панели сверки",
+     "call_line": 1552,
+     "lines": 104
+    },
+    {
+     "type": "doc-writer",
+     "file": "maddevs/9161e00f-c44c-45fb-9cfe-5f1ebe0ea08f/subagents/agent-a24a6d1750e9271c9.jsonl",
+     "description": "doc-qa панели сверки",
+     "call_line": 1553,
+     "lines": 90
+    }
+   ],
+   "subagents_by_type": {
+    "doc-writer": 2
+   },
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/9161e00f-c44c-45fb-9cfe-5f1ebe0ea08f.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-workflow",
+   "sid": "92fbae33-d4a4-4ebf-b6c1-7805bee40ced",
+   "phase": "8.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/investigate Подфаза 8.1 «Workflow и экспорт сессий» глобального плана payrecon. Суть: раздел ТЗ «Что приложить» о работе с AI-агентами. В публичный репо кладётся отобранный процесс — каталог `workflo",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T16:15:16.710Z",
+   "end_utc": "2026-12-21T16:35:24.015Z",
+   "lines": 718,
+   "bytes": 2054388,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 718,
+     "bytes": 2054388
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-workflow/92fbae33-d4a4-4ebf-b6c1-7805bee40ced.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-workflow",
+   "sid": "6325d1f4-d016-4ada-88f8-9afcdb76467d",
+   "phase": "8.1",
+   "role": "подготовка и финал экспорта",
+   "slug": "workflow-export",
+   "first_message": "/continue .claude/scratchpad-workflow-export.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T16:35:20.140Z",
+   "end_utc": "2026-12-21T17:55:58.802Z",
+   "lines": 1164,
+   "bytes": 4087461,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1164,
+     "bytes": 4087461
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/lane-workflow/6325d1f4-d016-4ada-88f8-9afcdb76467d.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "6799e16c-e05b-4001-95da-35e2200c9863",
+   "phase": "4.2",
+   "role": "тесты закрытие (S3)",
+   "slug": "reconciliation",
+   "first_message": "/test transfer=.claude/scratchpad-reconciliation.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T16:57:56.805Z",
+   "end_utc": "2026-12-21T18:07:53.797Z",
+   "lines": 1388,
+   "bytes": 2982856,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1388,
+     "bytes": 2982856
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/6799e16c-e05b-4001-95da-35e2200c9863.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "7e5bcbb4-eaec-43ce-bd2a-b39e7d1650c1",
+   "phase": "5.3",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/plan Подфаза 5.3 «SPA: пополнение end-to-end, панели сверки и сбоев» глобального плана payrecon. Суть: дорожка B, финал SPA после бэкенда. Пополнение: сумма → создание пополнения в `shop` с `Idempote",
+   "first_message_line": 10,
+   "start_utc": "2026-12-21T17:47:33.321Z",
+   "end_utc": "2026-12-21T17:58:36.195Z",
+   "lines": 590,
+   "bytes": 1840004,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 590,
+     "bytes": 1840004
+    }
+   ],
+   "windows": {
+    "calls": 2,
+    "answered": 2
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-spa/7e5bcbb4-eaec-43ce-bd2a-b39e7d1650c1.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-acceptance",
+   "sid": "ce1f0e25-188f-4708-b008-d61e0686ebc4",
+   "phase": "6.2",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/plan Подфаза 6.2 «Acceptance: пополнение, R7, сверка, вебхуки, нагрузка» глобального плана payrecon. Суть: дорожка C после бэкенда — доказательства требований ТЗ R1–R8 чёрным ящиком через HTTP, запус",
+   "first_message_line": 10,
+   "start_utc": "2026-12-21T17:47:33.466Z",
+   "end_utc": "2026-12-21T18:12:39.109Z",
+   "lines": 732,
+   "bytes": 2141681,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 732,
+     "bytes": 2141681
+    }
+   ],
+   "windows": {
+    "calls": 3,
+    "answered": 3
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 1,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-acceptance/ce1f0e25-188f-4708-b008-d61e0686ebc4.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "47fc72e3-b839-4061-996c-0101a2cce430",
+   "phase": "7.1",
+   "role": "исследование и план",
+   "slug": null,
+   "first_message": "/plan Подфаза 7.1 «Документация сдачи» глобального плана payrecon. Суть: требование ТЗ «Что приложить» — завтра сервис передают другому инженеру; из материалов понятно, как воспроизвести результат и с",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T17:47:34.012Z",
+   "end_utc": "2026-12-21T17:55:35.143Z",
+   "lines": 632,
+   "bytes": 2007875,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 632,
+     "bytes": 2007875
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 4,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/maddevs/47fc72e3-b839-4061-996c-0101a2cce430.jsonl"
+   ]
+  },
+  {
+   "lane": "maddevs",
+   "sid": "272d66de-273f-4ad5-b1d9-f8252c562bd0",
+   "phase": "7.1",
+   "role": "реализация",
+   "slug": "delivery-docs",
+   "first_message": "/continue .claude/scratchpad-delivery-docs.md",
+   "first_message_line": 10,
+   "start_utc": "2026-12-21T17:55:35.034Z",
+   "end_utc": "2026-12-21T20:22:40.802Z",
+   "lines": 2233,
+   "bytes": 5071760,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 2233,
+     "bytes": 5071760
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [
+    {
+     "type": "doc-writer",
+     "file": "maddevs/272d66de-273f-4ad5-b1d9-f8252c562bd0/subagents/agent-a097f5cc000b9bdba.jsonl",
+     "description": "doc-writer B: decisions, assumptions, etc.",
+     "call_line": 124,
+     "lines": 320
+    },
+    {
+     "type": "doc-writer",
+     "file": "maddevs/272d66de-273f-4ad5-b1d9-f8252c562bd0/subagents/agent-a3bafec6d65fc4e21.jsonl",
+     "description": "doc-writer A: architecture + operations",
+     "call_line": 123,
+     "lines": 331
+    },
+    {
+     "type": "Explore",
+     "file": "maddevs/272d66de-273f-4ad5-b1d9-f8252c562bd0/subagents/agent-a4051e1ec04a3f632.jsonl",
+     "description": "Fact-check docs against code",
+     "call_line": 495,
+     "lines": 307
+    }
+   ],
+   "subagents_by_type": {
+    "doc-writer": 2,
+    "Explore": 1
+   },
+   "compacts": [
+    {
+     "line": 1469,
+     "trigger": "auto",
+     "preTokens": 228652,
+     "postTokens": 25057
+    }
+   ],
+   "compact_summaries": [
+    1471
+   ],
+   "tool_results": 4,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/maddevs/272d66de-273f-4ad5-b1d9-f8252c562bd0.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-spa",
+   "sid": "f849611e-1282-4bbe-8b6d-e15b5d8ddd56",
+   "phase": "5.3",
+   "role": "реализация",
+   "slug": "spa-top-up-panels",
+   "first_message": "/continue .claude/scratchpad-spa-top-up-panels.md",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T17:58:32.870Z",
+   "end_utc": "2026-12-21T18:37:07.460Z",
+   "lines": 1314,
+   "bytes": 5530281,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1314,
+     "bytes": 5530281
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-spa/f849611e-1282-4bbe-8b6d-e15b5d8ddd56.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-acceptance",
+   "sid": "80c80320-bf06-4810-83ca-498a8a200398",
+   "phase": "6.2",
+   "role": "реализация",
+   "slug": "acceptance-load",
+   "first_message": "/continue .claude/scratchpad-acceptance-load.md",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T18:12:35.933Z",
+   "end_utc": "2026-12-21T20:13:46.287Z",
+   "lines": 2792,
+   "bytes": 5856097,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 2792,
+     "bytes": 5856097
+    }
+   ],
+   "windows": {
+    "calls": 3,
+    "answered": 3
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 0,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/lane-acceptance/80c80320-bf06-4810-83ca-498a8a200398.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-scale",
+   "sid": "7fb0d1a3-d66d-4853-ac64-deed16051b6e",
+   "phase": "6.3",
+   "role": "план и реализация (исправление)",
+   "slug": null,
+   "first_message": "/plan Исправление 6.3 «Несколько воркеров API и общий ключ подписи demo-входа» глобального плана payrecon ([[D-0043]]). Суть: решение владельца [[D-0043]] — `shop-api` и `paymock-api` работают несколь",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T18:55:00.177Z",
+   "end_utc": "2026-12-21T20:17:04.648Z",
+   "lines": 1217,
+   "bytes": 3062341,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 1217,
+     "bytes": 3062341
+    }
+   ],
+   "windows": {
+    "calls": 1,
+    "answered": 1
+   },
+   "subagents": [
+    {
+     "type": "docs-scout",
+     "file": "lane-scale/7fb0d1a3-d66d-4853-ac64-deed16051b6e/subagents/agent-ab0eca44ed992b341.jsonl",
+     "description": "uvicorn workers/factory docs",
+     "call_line": 116,
+     "lines": 49
+    }
+   ],
+   "subagents_by_type": {
+    "docs-scout": 1
+   },
+   "compacts": [
+    {
+     "line": 1189,
+     "trigger": "auto",
+     "preTokens": 239345,
+     "postTokens": 26049
+    }
+   ],
+   "compact_summaries": [
+    1191
+   ],
+   "tool_results": 1,
+   "model_calls_files": 1,
+   "files": [
+    "sessions/lane-scale/7fb0d1a3-d66d-4853-ac64-deed16051b6e.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-scale",
+   "sid": "bc8026f4-2cc1-4b65-929a-3825d494e06d",
+   "phase": "6.4",
+   "role": "план и реализация (исправление)",
+   "slug": null,
+   "first_message": "/plan Исправление 6.4 «57014 → 503 busy» глобального плана payrecon ([[D-0045]]). Суть: решение владельца [[D-0045]], дефект D1 из лесенки 6.2. На горячем счёте захват `SELECT … shop.accounts … FOR NO",
+   "first_message_line": 9,
+   "start_utc": "2026-12-21T19:56:01.235Z",
+   "end_utc": "2026-12-21T20:01:49.838Z",
+   "lines": 316,
+   "bytes": 1179990,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 316,
+     "bytes": 1179990
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 3,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-scale/bc8026f4-2cc1-4b65-929a-3825d494e06d.jsonl"
+   ]
+  },
+  {
+   "lane": "lane-workflow",
+   "sid": "d7e0313e-7e04-404c-a2b5-0a38a7b325ef",
+   "phase": "8.1",
+   "role": "подготовка и финал экспорта",
+   "slug": "workflow-export",
+   "first_message": "/continue .claude/scratchpad-workflow-export.md Финал подфазы 8.1 «Workflow и экспорт сессий» — шаг `final` ([[D-0037]]): подготовка (s1–s6) сделана дорожкой D, теперь — прогон на полном наборе сессий",
+   "first_message_line": 8,
+   "start_utc": "2026-12-21T20:19:02.015Z",
+   "end_utc": "2026-12-21T20:26:22.155Z",
+   "lines": 358,
+   "bytes": 3674459,
+   "parts": [
+    {
+     "part": null,
+     "first_line": 1,
+     "last_line": 358,
+     "bytes": 3674459
+    }
+   ],
+   "windows": {
+    "calls": 0,
+    "answered": 0
+   },
+   "subagents": [],
+   "subagents_by_type": {},
+   "compacts": [],
+   "compact_summaries": [],
+   "tool_results": 3,
+   "model_calls_files": 0,
+   "files": [
+    "sessions/lane-workflow/d7e0313e-7e04-404c-a2b5-0a38a7b325ef.jsonl"
+   ]
+  }
+ ],
+ "summary": {
+  "sessions": 47,
+  "windows": 58,
+  "subagents": {
+   "Explore": 14,
+   "docs-scout": 5,
+   "doc-writer": 10,
+   "refs-scout": 3,
+   "web-fetch": 1
+  },
+  "compacts": 5,
+  "by_role": {
+   "штаб": {
+    "sessions": 1,
+    "windows": 16,
+    "windows_answered": 16,
+    "subagents": {}
+   },
+   "пустая (только /model)": {
+    "sessions": 1,
+    "windows": 0,
+    "windows_answered": 0,
+    "subagents": {}
+   },
+   "исследование и план": {
+    "sessions": 15,
+    "windows": 24,
+    "windows_answered": 24,
+    "subagents": {
+     "Explore": 13,
+     "docs-scout": 4,
+     "refs-scout": 3,
+     "web-fetch": 1
+    }
+   },
+   "реализация": {
+    "sessions": 14,
+    "windows": 10,
+    "windows_answered": 10,
+    "subagents": {
+     "doc-writer": 10,
+     "Explore": 1
+    }
+   },
+   "тесты red (S1)": {
+    "sessions": 6,
+    "windows": 1,
+    "windows_answered": 1,
+    "subagents": {}
+   },
+   "тесты закрытие (S3)": {
+    "sessions": 6,
+    "windows": 6,
+    "windows_answered": 6,
+    "subagents": {}
+   },
+   "подготовка и финал экспорта": {
+    "sessions": 2,
+    "windows": 0,
+    "windows_answered": 0,
+    "subagents": {}
+   },
+   "план и реализация (исправление)": {
+    "sessions": 2,
+    "windows": 1,
+    "windows_answered": 1,
+    "subagents": {
+     "docs-scout": 1
+    }
+   }
+  }
+ },
+ "unpublished": [
+  {
+   "sid": "0eae0c42",
+   "when_utc": "2026-12-21 11:51–12:00",
+   "what": "/hq — доработка локального центра workflow по заявке проекта (переходы через /new-session, D-0021)",
+   "why": "работа над центром владельца, не над проектом; D-0019 не публикует снимки центров; D-0039"
+  },
+  {
+   "sid": "ed44207e",
+   "when_utc": "2026-12-21 11:57–12:05",
+   "what": "/continue session-transitions — та же доработка центра (правило /new-session)",
+   "why": "то же: D-0019, D-0039"
+  }
+ ],
+ "repaired_blank_lines": {
+  "sessions/lane-workflow/6325d1f4-d016-4ada-88f8-9afcdb76467d.jsonl": [
+   246
+  ]
+ }
+}

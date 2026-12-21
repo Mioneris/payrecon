@@ -1,0 +1,143 @@
+payrecon                             exited(9)               /home/<user>/projects/maddevs/docker-compose.yml
+payrecon-lane-b                      exited(11)              /home/<user>/projects/maddevs-lane-spa/docker-compose.yml,/home/<user>/projects/maddevs-lane-spa/docker-compose.local.yml
+payrecon-lane-c                      exited(4), running(8)   /home/<user>/projects/maddevs-lane-acceptance/docker-compose.yml
+payrecon-qa                          exited(11)              /home/<user>/projects/maddevs/qa/stand/compose.qa.yml
+63:| 6.2 | Acceptance: пополнение, R7, сверка, вебхуки, нагрузка — дорожка C | 4.2, 6.1 | none | todo |
+64:| 6.3 | Исправление: несколько воркеров API, общий ключ подписи ([[D-0043]]) | 4.2 | none | accepted |
+65:| 6.4 | Исправление: 57014 → 503 busy ([[D-0045]]); промт — `scratchpad` штаба, суть — в решении | 6.3 | none | todo |
+66:| 7.1 | Документация сдачи — после 4.2, параллельно 5.3 и 6.2 ([[D-0037]]) | 4.2; слияние — после 5.3, 6.2 | none | todo |
+76:                             ├→ B: 5.1 → 5.2 ───────┼→ C: 6.2 ─┼→ слияние 7.1 → финал 8.1 → 8.2
+82:в `main`; правило «одна ветка за раз» ([[D-0001]]) для них не действует до закрытия 5.3 и 6.2.
+226:  доказан настоящим рестартом `shop-api` в 6.2 (`tests/acceptance/run.sh`, [[D-0041]]).
+669:Не входит: приёмочный набор и нагрузка (6.2); правки `services/`, `packages/`, `uv.lock`, `docs/architecture.md`.
+695:Суть: дорожка C параллельной реализации — доказательства для проверяющего без центра тестирования (на хосте только Docker) готовятся рядом с бэкендом. Каркас `tests/acceptance`: клиенты `shop` и `paymock`, свои покупатели на каждый прогон, изоляция данных, отчёт. Сценарии, не требующие пополнения: без токена — 401, чужой заказ — 404, сумма заказа с сервера, оплата при нулевом балансе — `insufficient_funds`, платёж `paymock` и подтверждение те
+709:Не входит: R7, пополнение, сверка, вебхуки, полный профиль нагрузки (6.2); правки `services/`, `packages/`, `uv.lock`, `pyproject.toml`, `docs/architecture.md`, ревизий alembic — нужда в них строкой владельцу.
+716:#### 6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка
+729:/plan Подфаза 6.2 «Acceptance: пополнение, R7, сверка, вебхуки, нагрузка» глобального плана payrecon.
+738:- План `.claude/knowledge/roadmap.md`: § «6.2 Acceptance: пополнение, R7, сверка, вебхуки, нагрузка», § «Сущности shop (схема `shop`)» (I1–I4), § «Требования ТЗ → подфазы», § «Сквозные правила (каждая подфаза)».
+754:#### 6.3 Исправление: несколько воркеров API ([[D-0043]])
+764:/plan Исправление 6.3 «Несколько воркеров API и общий ключ подписи demo-входа» глобального плана payrecon ([[D-0043]]).
+776:Не входит: правки `qa/` (в worktree его нет; набор `qa/` не прогоняется — проверка чёрным ящиком), лесенка нагрузки (её снимает 6.2 после влития), фронт.
+804:На входе: закрыты 1.1–4.2; параллельно идут 5.3 (дорожка B, SPA) и 6.2 (дорожка C, приёмочный набор и нагрузка) — [[D-0037]]. Работа — в основном каталоге, ветка от свежего `origin/main`. Фрагменты `docs/` от подфаз (`docs/frontend.md`, `docs/acceptance.md` и др.) дописывают 5.3 и 6.2 сами; отчёт нагрузки — `.claude/scratchpad-acceptance-load.md` (появится в 6.2). Порядок: всё, что не зависит от 5.3 и 6.2, — сразу; последний шаг перед слияние
+845:Как идёт ([[D-0037]]): две части одной scratchpad `workflow-export`. **Подготовка — сейчас, дорожка D**, worktree `/home/<user>/projects/maddevs-lane-workflow` (`.claude` — симлинк на базу основного каталога): исследование, план, скрипты маскирования, индекса сессий и сборки `workflow/` в `/home/<user>/projects/maddevs/.claude/tools/workflow-export/` (на диске, вне репо и вне git знания), пробный прогон в каталог вне репо (`/tmp/claude-10
+920:| 2026-12-21 | план | дорожки A–D и сокращения ([[D-0020]]): 5.x → 5.1, 5.2, 5.3; 6.x → 6.1, 6.2; 7.1 зависит от 5.3 и 6.2; 4.1 добавляет demo-покупателей; `rules/git.md` § «Параллельные дорожки». Переходы между сессиями — только `/new-session` ([[D-0021]]): `rules/sessions.md` в `always_rules`, раздел `CLAUDE.md`, «Как пользоваться», «Сквозные правила», строка «Переходы» во всех промтах | этот файл |
+927:| 2026-12-21 | 6.1 | accepted (штаб, A1–A8): merge `451754c` в `origin/main` поверх 5.1 (ветка от `7ecb6eb`, 6 фазовых коммитов, без трейлеров; разница merge и ветки побайтно равна диффу 5.1 — ручных правок при слиянии нет); ветки задачи на remote нет; `.env` и `qa/` в merge нет, `.schemathesis/` в `.gitignore`; Actions run 50801889585 — success; tdd `none`, проверки — 19 passed два прогона подряд на свежем `payrecon-lane-c`, красный по каждо
+929:| 2026-12-21 | 5.2 | accepted (штаб, A1–A8): merge `ddb37c4` в `origin/main` (дерево = `645e0f0`, ветка от `451754c`, 5 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env`, `qa/`, `docker-compose.local.yml` в merge нет; Actions gates 50805853218 и frontend 50805853221 — success; tdd `none`, проверки — сценарий 5.1 через nginx на стенде lane-b, `sk_test` в образе нет; строки ленты вживую — в 5.3 по [[D-0029]] (выбор владельца)
+936:| 2026-12-21 | план | ускорение финала ([[D-0037]]): дорожка D — подготовка 8.1 сейчас в worktree `maddevs-lane-workflow`, финал 8.1 — после 7.1; 7.1 — после 4.2 параллельно 5.3 и 6.2, слияние — после них; граф, статус, промты 7.1 и 8.1 | этот файл |
+937:| 2026-12-21 | план | автоприёмка штабом и `/plan` без `/investigate` для 5.3, 6.2, 7.1 ([[D-0038]]): штаб опрашивает `origin/main`, принимает влитую подфазу и сразу запускает следующую по графу; облегчённое закрытие 4.2 и урезание объёма отвергнуты | этот файл |
+943:| 2026-12-22 | план | нагрузка сверх лесенки ([[D-0043]], владелец): исправление 6.3 — воркеры uvicorn у обоих API, ключ подписи demo-входа из env, соединения БД; 6.2 после влития 6.3 добавляет ступень 1000 и снимает лесенку заново; 7.1 сливается после 5.3, 6.2 и 6.3 | этот файл |
+944:| 2026-12-22 | 6.3 | done: `shop-api` 4 и `paymock-api` 2 воркера uvicorn (`HTTP_WORKERS`, фабрика `create_app_from_env`, логирование в воркере); ключ demo-входа — `DEMO_AUTH_SIGNING_SEED` (сид Ed25519 hex, `kid` из открытого ключа, без значения — отказ старта, значение в ошибке скрыто); `max_connections` 200, бюджет ≤ 185; по запросу штаба — `POSTGRES_POOL_TIMEOUT_S` 5 с и таймаут пула → 503 `overloaded` + `Retry-After` вместо 500/504 (стенд
+945:| 2026-12-22 | 6.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `37ab15d` в `origin/main` (дерево = `1578922`, ветка от `aadc7df`, 4 коммита, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет, сид подписи — только dev-значение с пометкой (`.env.example`, умолчание compose), без значения — отказ старта; Actions gates 50879269882 — success; tdd `none` по [[D-0043]] (набора `qa/` в worktree нет): гейты, acceptance
+946:| 2026-12-22 | план | лесенка 6.2 на 6.3: 1000 — FAIL (D1: 57014 → 500 на горячем счёте; D2: потолок ленты `paymock` ≈ 93 rps); владелец ([[D-0045]]): D1 — исправление 6.4 сейчас, D2 — в документацию 6.2 и 7.1, гейт ступени 1000 — 0 × 5xx и деньги целы, брошенные — в отчёт; 6.2 сливается после 6.4 и повторной лесенки | этот файл |
+----
+19:3. Реализатор закрывает подфазу: ветка влита в `main` по `rules/git.md`, статус `done`, строка «Журнала фаз», база
+23:   решения. План меняется только здесь: правка подфазы — строкой в «Журнале фаз» с причиной.
+33:| A1 | Статус и журнал | в «Порядок и статус» — `done`; строка «Журнала фаз» от реализатора |
+42:Вердикт штаба — строка «Журнала фаз»: `accepted` с одной строкой итога и строкой `knowledge/evidence.md` ([[D-0019]]), либо `returned` со списком дефектов (номер
+100:  (новые термины), `D-NNNN` на каждое решение уровня `high`, строка «Журнала фаз»; в репо — фрагмент `docs/`
+109:- **Объём** — только то, что в подфазе; всё сверх — строка в «Журнале фаз» или новая подфаза, не тихое расширение.
+221:  но непригодное — 200 `rejected`; событие по финальному пополнению — 200 `late`; повтор — 200 `duplicate`. Журнал
+297:Дальше: брифинг сохранить под слагом `service-skeletons`; без открытых вопросов — `/plan` в этой сессии: слаг `service-skeletons`, ветка `feat/service-skeletons` от `origin/main`, tdd `none` (контракта тестирования ещё нет), риск medium. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+309:Документация: открытые `null # не установлено` контракта — в «Журнал фаз»; docs — раздел «Как запустить проверки».
+329:Готово: `make stand-up`, `make kit-selftest`, `make migrate-check` зелёные; smoke-тест acceptance (health и ready обоих сервисов) зелёный командой `docker compose --profile acceptance run --rm acceptance` при поднятом compose; открытые `null` перечислены строкой «Журнала фаз».
+331:Дальше: брифинг под слагом `qa-install-acceptance`; без открытых вопросов — `/plan` в этой сессии: слаг `qa-install-acceptance`, ветка `chore/qa-install-acceptance` от `origin/main`, tdd `none`, риск low; первый шаг реализации — `/qa-install` (черновик контракта — окном владельцу), второй — каркас `tests/acceptance` со smoke-тестом. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+368:Дальше: брифинг под слагом `customers-catalog-orders`; без открытых вопросов — `/plan` в этой сессии: слаг `customers-catalog-orders`, ветка `feat/customers-catalog-orders` от `origin/main`, tdd `red-first` (Design несёт контракт ручек, правила R и коды ошибок; тесты S1 пишет отдельная сессия `/test red` до кода), риск medium. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+405:Дальше: брифинг под слагом `ledger-order-payment`; без открытых вопросов — `/plan` в этой сессии: слаг `ledger-order-payment`, ветка `feat/ledger-order-payment` от `origin/main`, tdd `red-first` (R7 — первый тест S1), риск high. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+448:Дальше: брифинг под слагом `paymock-payments`; без открытых вопросов — `/plan` в этой сессии: слаг `paymock-payments`, ветка `feat/paymock-payments` от `origin/main`, tdd `red-first`, риск medium. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+483:Дальше: брифинг под слагом `paymock-webhooks`; без открытых вопросов — `/plan` в этой сессии: слаг `paymock-webhooks`, ветка `feat/paymock-webhooks` от `origin/main`, tdd `red-first`, риск medium. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+524:Дальше: брифинг под слагом `top-up-webhook`; без открытых вопросов — `/plan` в этой сессии: слаг `top-up-webhook`, ветка `feat/top-up-webhook` от `origin/main`, tdd `red-first`, риск high. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+562:Дальше: брифинг под слагом `reconciliation`; без открытых вопросов — `/plan` в этой сессии: слаг `reconciliation`, ветка `feat/reconciliation` от `origin/main`, tdd `red-first`, риск high. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+602:Дальше: брифинг под слагом `spa-core`; без открытых вопросов — `/plan` в этой сессии: слаг `spa-core`, ветка `feat/spa-core`, tdd `none` (фронт вне центра тестирования; проверки — сборка, линт, сценарий руками), риск medium. Закрытие подфазы: git — `.claude/rules/git.md` § «Параллельные дорожки» (слияние без checkout `main`); база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+637:Дальше: брифинг под слагом `spa-history`; без открытых вопросов — `/plan` в этой сессии: слаг `spa-history`, ветка `feat/spa-history`, tdd `none`, риск low. Закрытие подфазы: git — `.claude/rules/git.md` § «Параллельные дорожки»; база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+673:Дальше: без `/investigate` и брифинга ([[D-0038]]) — план сразу в этой сессии: слаг `spa-top-up-panels`, ветка `feat/spa-top-up-panels`, tdd `none`, риск medium. Закрытие подфазы: git — `.claude/rules/git.md` § «Параллельные дорожки»; база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+713:Дальше: брифинг под слагом `acceptance-harness`; без открытых вопросов — `/plan` в этой сессии: слаг `acceptance-harness`, ветка `feat/acceptance-harness`, tdd `none` (это сам набор проверок), риск medium. Закрытие подфазы: git — `.claude/rules/git.md` § «Параллельные дорожки»; база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+751:Дальше: без `/investigate` и брифинга ([[D-0038]]) — план сразу в этой сессии: слаг `acceptance-load`, ветка `feat/acceptance-load`, tdd `none`, риск medium. Закрытие подфазы: git — `.claude/rules/git.md` § «Параллельные дорожки»; база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+780:Дальше: план сразу в этой сессии, без `/investigate` ([[D-0038]]): слаг `api-workers`, ветка `fix/api-workers`, tdd `none` (набор `qa/` недоступен в worktree, проверка — гейты, acceptance и CI), риск medium; реализация — в этой же сессии (исправление небольшое). Закрытие: слияние по `.claude/rules/git.md` § «Параллельные дорожки» (`git fetch` → `git switch --detach origin/main` → `git merge --no-ff fix/api-workers` → `git push origin HEAD:main`; пуш отклонён — снова `git fetch` и то же; конфликт — стоп, владельцу); база знаний — только свои файлы; статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md`. Переходы — строго `.claude/rules/sessions.md`: следующую сессию открывай сам через `/new-session`; промт владельцу для вставки не выдавать; конвейер не использовать.
+807:- План `.claude/knowledge/roadmap.md`: § «7.1 Документация сдачи», § «Допущения (переносятся в сдаточный документ в 7.1)», § «Блокеры и вопросы» (B10), § «Журнал фаз», § «Требования ТЗ → подфазы» (R9).
+818:Дальше: без `/investigate` и брифинга ([[D-0038]]) — план сразу в этой сессии: слаг `delivery-docs`, ветка `docs/delivery-docs` от `origin/main`, tdd `none`, риск low. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+828:`workflow/decisions/` (решения D-* как есть); `workflow/roadmap.md` (план, промты, «Журнал фаз»);
+838:Документация: «Журнал фаз».
+859:Дальше: брифинг под слагом `workflow-export`; без открытых вопросов — `/plan` в этой сессии: слаг `workflow-export`, ветка `docs/workflow-export` от `origin/main` (создаётся только в финале), tdd `none`, риск high (публичный репо — утечка необратима: коммит только после зелёной самопроверки). Подготовка завершается пробным прогоном и отчётом; `/continue` финала открывает штаб, не эта сессия. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+875:Документация: протокол приёмки — в docs; итог — «Журнал фаз», финальная строка.
+895:Дальше: брифинг под слагом `recruiter-acceptance`; без открытых вопросов — `/plan` в этой сессии: слаг `recruiter-acceptance`, ветка `docs/recruiter-acceptance` от `origin/main`, tdd `none`, риск high (публичный репо, последний коммит — досылка сессий). Закрытие: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); статус `done` и финальная строка «Журнала фаз» в `.claude/knowledge/roadmap.md`. Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+898:## Журнал фаз
+
+| 2026-12-22 | план | нагрузка сверх лесенки ([[D-0043]], владелец): исправление 6.3 — воркеры uvicorn у обоих API, ключ подписи demo-входа из env, соединения БД; 6.2 после влития 6.3 добавляет ступень 1000 и снимает лесенку заново; 7.1 сливается после 5.3, 6.2 и 6.3 | этот файл |
+| 2026-12-22 | 6.3 | done: `shop-api` 4 и `paymock-api` 2 воркера uvicorn (`HTTP_WORKERS`, фабрика `create_app_from_env`, логирование в воркере); ключ demo-входа — `DEMO_AUTH_SIGNING_SEED` (сид Ed25519 hex, `kid` из открытого ключа, без значения — отказ старта, значение в ошибке скрыто); `max_connections` 200, бюджет ≤ 185; по запросу штаба — `POSTGRES_POOL_TIMEOUT_S` 5 с и таймаут пула → 503 `overloaded` + `Retry-After` вместо 500/504 (стенд: пул 1+0 — 260×503, 0×5xx). Стенд `payrecon-lane-scal
+| 2026-12-22 | 6.3 | accepted (штаб, A1–A8, автоприёмка [[D-0038]]): merge `37ab15d` в `origin/main` (дерево = `1578922`, ветка от `aadc7df`, 4 коммита, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет, сид подписи — только dev-значение с пометкой (`.env.example`, умолчание compose), без значения — отказ старта; Actions gates 50879269882 — success; tdd `none` по [[D-0043]] (набора `qa/` в worktree нет): гейты, acceptance 19 passed на стенде с воркерами, токен через 4 воркер
+| 2026-12-22 | план | лесенка 6.2 на 6.3: 1000 — FAIL (D1: 57014 → 500 на горячем счёте; D2: потолок ленты `paymock` ≈ 93 rps); владелец ([[D-0045]]): D1 — исправление 6.4 сейчас, D2 — в документацию 6.2 и 7.1, гейт ступени 1000 — 0 × 5xx и деньги целы, брошенные — в отчёт; 6.2 сливается после 6.4 и повторной лесенки | этот файл |
+----
+45:- {id: s6, text: 'Стенд payrecon-lane-scale: acceptance, 50 запросов одним токеном (0×401, разные воркеры), рестарт shop-api, короткий замер 1 vs N воркеров, стенд вниз', done: true, done_at: '2026-12-21T19:17:32Z'}
+124:**s6 — проверка (стенд `payrecon-lane-scale`, `.env` worktree: проект, `IMAGE_TAG=lane-scale`, порты 35432/34222/38222/
+
+---
+schema: scratchpad/1
+task: api-workers
+title: 'Исправление 6.3: несколько воркеров API и общий ключ подписи demo-входа (D-0043)'
+started: 2026-12-22
+status: done
+status_note: null
+mode: manual
+tdd: none
+phase: done
+branch: fix/api-workers
+base: origin/main
+risk: medium
+briefing: null
+access: null
+confidence:
+  score: null
+  open_product_questions: []
+reference: {level: null, anchor: null, principle: null}
+rejected: []
+scope:
+  files: [packages/kit/src/kit/settings.py, packages/kit/src/kit/db/engine.py, packages/kit/src/kit/http/errors.py, packages/kit/src/kit/http/middleware.py, services/shop/src/shop/__main__.py, services/paymock/src/paymock/__main__.py, services/shop/s
+checklist:
+- id: s1
+  text: 'Воркеры uvicorn: HTTP_WORKERS в HttpSettings кита, фабрика create_app_from_env с логированием, __main__ обоих сервисов — строка импорта + factory'
+  files: [packages/kit/src/kit/settings.py, services/shop/src/shop/__main__.py, services/paymock/src/paymock/__main__.py, services/shop/src/shop/bootstrap/http.py, services/paymock/src/paymock/bootstrap/http.py]
+  done: true
+  done_at: 2026-12-21T18:59:04Z
+- id: s2
+  text: 'Ключ demo-входа из окружения: DEMO_AUTH_SIGNING_SEED (32 байта hex, обязателен), kid из открытого ключа; провайдер и комментарии'
+  files: [services/shop/src/shop/bootstrap/settings.py, services/shop/src/shop/bootstrap/providers.py, services/shop/src/shop/bootstrap/container.py]
+  done: true
+  done_at: 2026-12-21T18:59:53Z
+- id: s3
+  text: 'Compose и .env.example: HTTP_WORKERS shop 4 / paymock 2 / short-ttl 1, dev-сид, max_connections PostgreSQL 200'
+  files: [docker-compose.yml, .env.example]
+  done: true
+  done_at: 2026-12-21T19:00:17Z
+- id: s4
+  text: 'docs/architecture.md: процессы, допущение о ключе, переменные, бюджет соединений'
+  files: [docs/architecture.md]
+  done: true
+  done_at: 2026-12-21T19:00:39Z
+- {id: s5, text: 'Гейты ruff/format/pyright/lint-imports зелёные, фазовый коммит', done: true, done_at: '2026-12-21T19:01:32Z'}
+- {id: s6, text: 'Стенд payrecon-lane-scale: acceptance, 50 запросов одним токеном (0×401, разные воркеры), рестарт shop-api, короткий замер 1 vs N воркеров, стенд вниз', done: true, done_at: '2026-12-21T19:17:32Z'}
+- id: s7
+  text: 'Закрытие: слияние по git.md § Параллельные дорожки, Actions зелёные, roadmap 6.3 done + Журнал фаз, история D-0043'
+  files: [.claude/knowledge/roadmap.md, .claude/knowledge/decisions/D-0043-api-workers-shared-signing-key.md]
+  done: true
+  done_at: 2026-12-21T19:22:07Z
+- id: s5b
+  text: 'Очередь в пуле (запрос штаба): POSTGRES_POOL_TIMEOUT_S 5 с, таймаут пула → 503 overloaded в ките, ручки HTTP_MAX_IN_FLIGHT/POOL_TIMEOUT в compose, docs'
+  files: [packages/kit/src/kit/settings.py, packages/kit/src/kit/db/engine.py, packages/kit/src/kit/http/errors.py, packages/kit/src/kit/http/middleware.py, docker-compose.yml, .env.example, docs/architecture.md]
+  done: true
+  done_at: 2026-12-21T19:04:05Z
+- {id: final, text: Слияние в main из worktree (git.md § Параллельные дорожки) → строка итога, done: true, done_at: '2026-12-21T19:22:08Z'}
+handoff: {implement: null, test: null}
+questions: []
+git:
+  commits:
+frontend.yml
+gates.yml
+(eval):1: no matches found: *.env*
+payrecon-lane-c-paymock-api-1 0.0.0.0:28001->8000/tcp, [::]:28001->8000/tcp
+payrecon-lane-c-shop-api-1 0.0.0.0:28000->8000/tcp, [::]:28000->8000/tcp
+payrecon-lane-c-shop-worker-1 8000/tcp
+payrecon-lane-c-paymock-worker-1 8000/tcp
+payrecon-lane-c-shop-scheduler-1 8000/tcp
+payrecon-lane-c-paymock-scheduler-1 8000/tcp
+payrecon-lane-c-nats-1 6222/tcp, 0.0.0.0:24222->4222/tcp, [::]:24222->4222/tcp, 0.0.0.0:28222->8222/tcp, [::]:28222->8222/tcp
+payrecon-lane-c-postgres-1 0.0.0.0:25432->5432/tcp, [::]:25432->5432/tcp

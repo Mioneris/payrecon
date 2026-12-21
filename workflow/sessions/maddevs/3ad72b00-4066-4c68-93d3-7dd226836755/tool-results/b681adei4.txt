@@ -1,0 +1,152 @@
+## Порядок и статус
+
+| # | Подфаза | Зависит от | tdd | Статус |
+|---|---|---|---|---|
+| 1.1 | Каркас двух сервисов, dev-compose, CI | — | none | accepted |
+| 1.2 | `/qa-install` и каркас acceptance | 1.1 | none | accepted |
+| 2.1 | Покупатель, demo-вход, каталог, заказы | 1.2 | red-first | accepted |
+| 2.2 | Счёт, леджер, оплата заказа из баланса | 2.1 | red-first | accepted |
+| 3.1 | Оператор-мок: платежи, форма оплаты, список операций | 1.2 | red-first | accepted |
+| 3.2 | Оператор-мок: вебхуки, доставка с повторами, панель сбоев | 3.1 | red-first | accepted |
+| 4.1 | Пополнение end-to-end: инициация, статус, приём вебхука | 2.2, 3.2 | red-first | todo |
+| 4.2 | Сверка: периодическая и ручная, восстановленные, поздний вебхук | 4.1 | red-first | todo |
+| 5.1 | SPA: каркас, вход, каталог, заказы, форма карты — дорожка B | 3.1 | none |  accepted |
+| 5.2 | SPA: история, контейнер, CI фронта — дорожка B | 5.1 | none | accepted |
+| 5.3 | SPA: пополнение end-to-end, панели сверки и сбоев — дорожка B | 4.2, 5.2 | none | todo |
+| 6.1 | Acceptance: каркас, сценарии без пополнения, инструмент нагрузки — дорожка C | 3.1 | none | accepted |
+| 6.2 | Acceptance: пополнение, R7, сверка, вебхуки, нагрузка — дорожка C | 4.2, 6.1 | none | todo |
+| 7.1 | Документация сдачи | 5.3, 6.2 | none | todo |
+| 8.1 | Workflow и экспорт сессий | 7.1 | none | todo |
+| 8.2 | Приёмка глазами рекрутера и передача | 8.1 | none | todo |
+
+Порядок строгий, даже где граф позволяет параллель (3.x не зависит от 2.x): одна ветка за раз, история `main`
+читается по фазам ([[D-0001]]). Срок — [[D-0002]], работа идёт агентами: оценок в человеко-часах нет; если окно
+поджимает — резать внутри 5.x и 6.1 (вид, объём нагрузки), не обязательное поведение ТЗ.
+## Сквозные правила (каждая подфаза)
+
+- **Источник фактов** — этот файл, решения `knowledge/decisions/`, канон центра архитектуры
+  (`~/.claude/architecture/canon/INDEX.md` → файлы ситуации; новый сервис — `core/architecture.md` § «Чеклист нового
+  сервиса» и `core/lessons.md`), образцы `~/.claude/architecture/reference/{orders,stock}`.
+- **Git** — `rules/git.md`: ветка `feat/<слаг подфазы>` от `origin/main`, фазовые коммиты только файлов Scope,
+  слияние в `main` `--no-ff` и пуш; без трейлеров атрибуции. После пуша — статус Actions merge-коммита без `gh`:
+  `curl -s "https://api.github.com/repos/Mioneris/payrecon/actions/runs?head_sha=<sha>"` → `conclusion: success`.
+- **Гейты** до слияния: `ruff check --no-fix`, `ruff format --check`, `pyright -p pyproject.toml`, `lint-imports`;
+  с 1.2 — `make verify` для подфаз `red-first`; фронт — сборка и линт (5.x).
+- **Тесты** — `red-first` для подфаз, меняющих поведение бэкенда: S1 `/test red` в отдельной сессии, затем
+  `/continue`, `/qa-transfer`, `/test`. Падающий тест не удаляется и не скипается.
+- **Переходы между сессиями — только `/new-session`** ([[D-0021]], `rules/sessions.md`): каждую следующую сессию
+  цепочки открывает сама сессия командой `/new-session` с готовым промтом; промт владельцу не выдаётся, даже если
+  команда велит «один промт и стоп»; конвейер не используется; развилка «здесь или в новой сессии» — окном.
+- **Документация подфазы**: `knowledge/system.md` (части и механизмы, которые подфаза ввела), `knowledge/glossary.md`
+  (новые термины), `D-NNNN` на каждое решение уровня `high`, строка «Журнала фаз»; в репо — фрагмент `docs/`
+  (архитектура, допущения, эксплуатация) той части, что подфаза ввела. 7.1 собирает, а не пишет с нуля.
+- **Допущения ТЗ** («где поведение не определено — выберите разумный вариант и зафиксируйте») — по мере принятия в
+### Сущности shop (схема `shop`)
+
+| Сущность | Ключевые поля | Связи и инварианты |
+|---|---|---|
+| customer | id, name | сид demo-покупателей (2.1) |
+| account | id, customer_id, currency, balance | 1:1 с customer; `CHECK balance >= 0`; горячая строка — `FOR NO KEY UPDATE` |
+| product | id, sku, title, price | сид каталога, среди позиций товар за $80 ([[D-0008]]) |
+| order | id, customer_id, product_id, amount, status, paid_at | amount — снимок цены; `unpaid → paid` под блокировкой счёта |
+| top_up | id, customer_id, idempotency_key, amount, status, operator_payment_id, credited_via, credited_at, recovered_by_run_id | `created → pending → succeeded / failed / expired` ([[D-0010]]); `operator_payment_id` уникален; `(customer_id, idempotency_key)` уникален; `credited_via` — `webhook` или `reconciliation` |
+| ledger_entry | id, account_id, kind, amount, balance_after, top_up_id, order_id | неизменяемая лента; ровно одна ссылка; уникальность `top_up_id` и `order_id` — защита от двойного зачисления и списания |
+| webhook_event | id, event_id, payment_id, type, signature_ok, outcome, received_at | журнал приёма; `event_id` уникален; outcome — `applied`, `duplicate`, `late`, `rejected` |
+| reconciliation_run | id, trigger, status, cursor_from, cursor_to, fetched, recovered, started_at, finished_at | trigger — `schedule` или `manual` |
+| reconciliation_item | id, run_id, top_up_id, operator_payment_id, action | action — `recovered`, `marked_failed`, `marked_expired`, `already_applied`, `unknown_payment` |
+| reconciliation_cursor | singleton: позиция курсора оператора | двигается только успешным запуском |
+
+Инварианты shop:
+- **I1** баланс счёта = сумма его проводок ≥ 0 в любой момент;
+- **I2** пополнение зачисляется не больше одного раза, каким бы путём ни пришло (вебхук, сверка, повтор, гонка);
+- **I3** заказ списывается не больше одного раза; отказ по нехватке средств ничего не пишет;
+- **I4** зачисление вебхуком и сверкой — одна и та же команда, отличается только `credited_via`.
+
+### Сущности paymock (схема `paymock`)
+
+| Сущность | Ключевые поля | Связи и инварианты |
+|---|---|---|
+| merchant | id, ключ API; с 3.2 — URL и секрет вебхука (`PAYMOCK_MERCHANT_WEBHOOK_URL`, `PAYMOCK_MERCHANT_WEBHOOK_SECRET`) | не таблица: один магазин в конфигурации `PAYMOCK_MERCHANT_*` (B14); ключ — `Authorization: Bearer`, сравнение по sha256 |
+| payment | id, merchant_id, merchant_reference, idempotency_key, client_secret, amount, status, card_last4, failure_code, expires_at, created_at, updated_at, version | `requires_payment → succeeded / failed / expired` ([[D-0010]]); подтверждение финального платежа — отказ; `merchant_reference` = id top_up магазина; `(merchant_id, idempotency_key)` уникален — повтор создания отдаёт тот же платёж; карта согласована со статусом (CHECK) |
+| event | id, payment_id, type, seq, created_at | `payment.succeeded`, `payment.failed`, `payment.expired`; полезная нагрузка вебхука; только вставка; `seq` — позиция в ленте сверки, берётся под advisory-блокировкой ленты в порядке commit ([[D-0017]]) |
+| webhook_delivery | id, event_id, trigger (`auto`/`manual`), fault, fault_rule_id, status, attempt, response_code, last_failure, next_attempt_at, delivered_at | `scheduled → delivered / failed`, `dropped` — сразу по правилу `drop`, без попыток; одна auto-доставка на событие в его транзакции; `next_attempt_at` — очередь диспетчера ([[D-0024]]); исход пишется, только если доставка ждёт ту же попытку; финальные статусы и связь статуса с `next_attempt_at`/`delivered_at` держат CHECK |
+| fault_rule | id, mode, delay_s, remaining, event_type, payment_id, is_deleted | `deliver`, `drop`, `delay`; `delay_s` только у `delay` (1..3600), `remaining` 1..1000 или бессрочно; применяется самое специфичное (платёж выше типа), затем старшее; расход — в транзакции события под `FOR NO KEY UPDATE`; soft delete; ручная доставка правила не читает ([[D-0026]]) |
+
+### Ключевые потоки
+
+1. **Пополнение**: SPA → shop `POST top-ups` (top_up `created`, commit) → shop → paymock `create payment` (после
+   commit, ключ идемпотентности = id top_up) → top_up `pending`, SPA получает `client_secret` → покупатель вводит
+   тестовую карту в форму **на странице магазина**, SPA подтверждает платёж прямо в публичной ручке paymock (данные
+   карты в бэкенд магазина не попадают) → payment `succeeded` → event → доставка вебхука (Taskiq) → shop проверяет
+   подпись, пишет webhook_event, зачисляет (I2, I4). Страница показывает **два уровня статуса** ([[D-0010]]): «у
+   оператора» — ответ мока на подтверждение, «на балансе» — опрос статуса пополнения в магазине. Магазин при возврате
+   покупателя у оператора сам не спрашивает. Не подтверждённый за срок платёж мок закрывает `expired` →
+   `payment.expired` → пополнение `expired` вебхуком или сверкой.
+2. **Сверка**: scheduler shop (`every`) или кнопка → тот же use case → лента событий paymock по смещению пачками ([[D-0017]], [[D-0018]]) →
+   для каждого финального платежа — та же команда зачисления / отказа / истечения → reconciliation_item → смещение вперёд.
+3. **Поздний вебхук**: зачисление уже есть → no-op, webhook_event `late`, баланс не меняется.
+4. **Оплата заказа**: блокировка строки счёта → проверка остатка → ledger_entry списания → баланс → order `paid`;
+   параллельный второй запрос ждёт блокировку и получает отказ «недостаточно средств» (R7).
+## Допущения (переносятся в сдаточный документ в 7.1)
+
+- Одна валюта USD, суммы `numeric(18,2)`; пределы суммы пополнения — числа фиксирует 4.1.
+- Оператор — мок ([[D-0009]]); его семантика (статусы, `client_secret`, подпись HMAC, повторы, курсор) — описана как
+  допущение. Реальной интеграции нет сознательно: нагрузку R8 через тестовый режим настоящего оператора не доказать.
+  Порт оператора в shop повторяет форму PaymentIntents/Events — адаптер настоящего оператора встаёт за него; в
+  сдаточном документе — «Путь к реальному оператору» (7.1).
+- Вход — demo, без паролей ([[D-0005]]): токен выдаётся любому покупателю сида. Ключ подписи генерируется в памяти
+  `api` при старте ([[D-0013]]): ключей нет ни в репо, ни в окружении; рестарт `api` требует повторного входа, реплика
+  `api` одна; отзыва токенов нет, токен живёт до `exp` (по умолчанию сутки).
+- Каталог — сид без управления ([[D-0008]]); заказ оплачивается целиком, частичной оплаты и возвратов нет.
+- Возвраты, chargeback и отмена успешного пополнения оператором — вне объёма.
+- Неподтверждённый платёж истекает у оператора через 30 минут (`PAYMOCK_PAYMENT_TTL_S=1800`, [[D-0010]]); граница
+  включительная; переход в `expired` делает сверка истечения `paymock` раз в 2 с ([[D-0024]], без таймера): платёж
+  истекает не позже срока + ~2 с; подтверждение после срока — 409 `payment_expired` и до, и после сверки.
+- Вебхук оператора ([[D-0024]], B8, B12): тело — элемент ленты `GET /events`, заголовки `Paymock-Event-Id` и
+  `Paymock-Signature` (формат по образцу `Stripe-Signature`, с первоисточником не сверен); повторы — 5 попыток с
+  паузами 10 с / 1 мин / 5 мин / 30 мин, затем `failed`; доставка — не чаще раза в секунду диспетчера (минимум taskiq),
+  потерянная передача воркеру ждёт аренду (таймауты + 30 с). Панель сбоев — по ключу магазина ([[D-0025]]), ручная
+  доставка — мимо правил ([[D-0026]]); повтор события получателю — штатный дубль, дедупликация по `event_id` — 4.1.
+- Ключ идемпотентности создания платежа хранится бессрочно; повтор с теми же параметрами отдаёт платёж в текущем
+  состоянии (у Stripe — 24 ч и исходный ответ). Мок принимает три тестовые карты Stripe: `4242…` — успех,
+  `4000000000000002` — `card_declined`, `4000000000009995` — `insufficient_funds`; другой номер — `card_not_supported`.
+- Номер карты вводится в форму SPA магазина и уходит прямо в мок; мок принимает только тестовые номера. В проде поле
+  карты — iframe оператора (ограничение PCI, [[D-0010]]).
+- Demo-JWT во фронте хранится в `sessionStorage` вкладки: переживает перезагрузку, у вкладки своя сессия, «Выход» —
+  локальная очистка (ручки logout нет). Платёж до 5.3 создаёт dev-маршрут прокси Vite с ключом магазина, только в
+  `npm run dev` (5.1).
+
+## Журнал фаз
+
+| Дата | Подфаза | Что | Ссылка |
+|---|---|---|---|
+| 2026-12-21 | план | глобальный план: 8 фаз, 14 подфаз; решения D-0001…D-0008 | этот файл |
+| 2026-12-21 | план | промты переписаны самодостаточными: суть, вход, «Читать — только это» с точными ссылками, готовность, параметры `/plan`; без плейсхолдеров | этот файл |
+| 2026-12-21 | план | Stripe test mode пересмотрен и отвергнут, мок остаётся; порт оператора — по форме PaymentIntents/Events ([[D-0009]]) | этот файл |
+| 2026-12-21 | план | платёжная страница сверена с ТЗ: два уровня статуса, истечение, Idempotency-Key ([[D-0010]]) | этот файл |
+| 2026-12-21 | план | оценки в человеко-часах сняты; форма карты встроена в страницу магазина ([[D-0009]] вместо [[D-0003]]); B11–B14 из сверки с центром архитектуры | этот файл |
+| 2026-12-21 | 1.1 | done: сервисы `shop` и `paymock` (роль `api`, health/ready, пустая ревизия своей схемы), import-linter на оба (`4 kept`, пробы нарушений ломают контракты), `docker-compose.yml` (postgres 18, nats JetStream, одноразовые миграции, api на 8000/8001), CI гейтов; merge `f5f9739` — Actions failure: у `setup-uv` нет тега `v10`, fix `82b04b4` (пин на коммит v10.4.2) — Actions success, run 50751076734 | `.claude/scratchpad-service-skeletons.md` § Decisions Log |
+| 2026-12-21 | 1.1 | accepted (штаб, A1–A8): merge `f5f9739` + fix `82b04b4` в `origin/main`, ветки задач на remote нет; Actions run 50751076734 — success; плейсхолдеров каркаса нет; доказательства гейтов, проб import-linter и compose (health/ready 200, ready 503 без postgres) — в Decisions Log scratchpad; `kb check` зелёный | `.claude/scratchpad-service-skeletons.md` |
+| 2026-12-21 | 1.2 | done: контракт `.claude/testing.yml` (kit 3.8.1), `qa/` и стенд `payrecon-qa` (`qa-shop` 18481, `qa-paymock` 18482, БД 15481, NATS; один qa-образ из корневого `uv.lock`) — `make stand-up` healthy, `kit-selftest` 35 passed; `make migrate-check` — ожидаемый красный «head migrations created no table» по [[D-0011]], зелёный переносится в «Готово» 2.1, отзыв в inbox центра; `tests/acceptance` smoke (health/ready обоих сервисов) — 4 passed контейнером, красный при остановленном `paymock-api`; healthcheck API в dev-compose; `docs/testing.md`. Открытые `null # не установлено`: `api_contract.auth`, `auth_levels`, `soft_delete`, `pagination.applies_to`, `isolation.prefixes`, `openapi.schemathesis` (qa-fuzz, `TOKEN_CMD`); пустые `mockable`, `mutation.targets` — закрываются с первых ручек и таблиц (2.1) | `.claude/scratchpad-qa-install-acceptance.md` § Decisions Log |
+| 2026-12-21 | 1.2 | accepted (штаб, A1–A8): merge `8458a95` в `origin/main`, ветки задачи на remote нет, `qa/` и `GNUmakefile` вне git; Actions run 50756766423 — success; доказательства stand-up, kit-selftest 35 passed, acceptance 4 passed и красный без paymock — в Decisions Log scratchpad; отступления от «Готово» оформлены решениями владельца: красный `migrate-check` — [[D-0011]] (зелёный перенесён в «Готово» 2.1), слияние без `make verify` — [[D-0012]] (verify proven обязателен с 2.1); B2 закрыт | `.claude/scratchpad-qa-install-acceptance.md` |
+| 2026-12-21 | план | промт 2.1 дополнен по приёмке 1.2: закрыть `null` контракта тестирования до `/test red`, термины «стенд» и «acceptance» в глоссарий | этот файл |
+| 2026-12-21 | 2.1 | done (реализация; `/qa-transfer` → `/test` → слияние — следом): `shop` — покупатели и счета (сид), demo-вход JWT с ключом в памяти `api` ([[D-0013]]), каталог (сид), заказы с суммой из каталога и границей владельца; ручки `/api/shop/v1/{demo/customers,demo/login,products,orders,orders/{id}}`; ревизии структуры `71deeab265b0` и сида `917e2ccb5284`; `kit.auth.NoRevocations`, следы `identity` сняты (B3). Красный S1 — 60 int-тестов до кода, `make red-check` — 60 passed; `make test` — 87 passed; `make migrate-check` — OK (new source, [[D-0011]]); `make verify` ещё не proven: живые мутанты домена (`extra` у `Money`, цена > 0 у `Product`) и `mutation.targets` с `errors.py` — закрывает `/test`; отступления — Decisions Log | `.claude/scratchpad-customers-catalog-orders.md` § Decisions Log |
+| 2026-12-21 | 2.1 | accepted (штаб, A1–A8): merge `67ab6d5` в `origin/main` (дерево = `d3dbcaf`, на котором `make verify` proven 15:05, полный: test 115 passed, red 60, mutate money/order/product 100 %, migrate-check OK); ветки задачи на remote нет, `qa/` вне git; Actions run 50766375541 — success; D-0013, D-0014 — выбор владельца; B3 закрыт. Замечания: строка реализатора выше осталась промежуточной («verify ещё не proven») — итог в этой строке; scratchpad `customers-catalog-orders` не переведён в `status: done` (чеклист закрыт); `.schemathesis/` не в `.gitignore` — в `open-issues.md` | `.claude/scratchpad-customers-catalog-orders.md` § Результат /test |
+| 2026-12-21 | план | B1 закрыт ответом рекрутера ([[D-0016]]): метки вместо сведений о третьих лицах с сохранением порядка, контекста и полноты; экспорт — в публичном репо; 8.2 переведена на ветку `docs/sessions-export-handover`, риск high | этот файл |
+| 2026-12-21 | 2.2 | done: `shop` — `Account`, лента `ledger_entries` (сумма со знаком, [[D-0015]]), оплата заказа из баланса под `FOR NO KEY UPDATE` счёта (порядок «счёт → заказ», идемпотентно по заказу, `insufficient_funds`, 503 `busy`), `CreditTopUp` без входа (до 4.1); ручки `POST /orders/{id}/pay`, `GET /account`, `GET /account/ledger`; ревизия `61ddd1055652` (+ `fillfactor = 70` у `accounts`). Красный S1 — 43 теста; S3: R9 — `test_shop_constraints` c8–c14, NOP по слепым зонам (блокировка счёта, владелец, `busy`, знак `delta`, выборки счёта и ленты, ревизия), fuzz E1–E3 без новых находок, `migrate_seed.sql` + `migrate_verify.sql` (I1, `fillfactor`). `make verify` proven, полный: 192 passed, red 43, mutate money/order/account/ledger 100 %, migrate-check на данных; merge `debeae6` в `origin/main`, ветки задачи на remote нет, `qa/` вне git; Actions — не проверены из сессии (`gh` без входа) | `.claude/scratchpad-ledger-order-payment.md` § Результат /test |
+| 2026-12-21 | 2.2 | accepted (штаб, A1–A8): merge `debeae6` в `origin/main` (дерево = `5cd4b06`); Actions run 50779308364 — success (реализатор не проверял — проверено штабом); красный записан 15:41 до первого коммита кода 15:47, `make verify` proven 16:19 на влитом дереве; проверка ТЗ R7 — `qa/int/shop/test_order_payment.py` (100.00, две оплаты по 80.00 → один `paid`, `insufficient_funds`, баланс 20.00 = сумма проводок); D-0015 — выбор владельца; scratchpad `done`, Issues пуст | `.claude/scratchpad-ledger-order-payment.md` |
+| 2026-12-21 | план | «Сквозные правила», Git: проверка Actions через публичный API без `gh` — в 2.2 реализатор её пропустил | этот файл |
+| 2026-12-21 | план | пагинация ([[D-0018]], владелец): единый limit/offset, включая ленту сверки (согласовано с [[D-0017]]); правило `rules/pagination.md`; переделка кита и четырёх списков `shop` — в объёме 3.1; центр — `/arch-update` после приёмки 3.1 | этот файл |
+| 2026-12-21 | план | сдача по [[D-0019]] (владелец): корень — для ревьюера, `workflow/` — отобранный процесс; 8.1 → «Workflow и экспорт сессий» (слаг `workflow-export`), 8.2 → «Приёмка глазами рекрутера и передача» (чистый клон проверяет и `workflow/`, затем письмо и досылка хвостов сессий); `knowledge/evidence.md` — строку пишет штаб при `accepted`, заполнен за 1.1–2.2 | этот файл |
+| 2026-12-21 | план | дорожки A–D и сокращения ([[D-0020]]): 5.x → 5.1, 5.2, 5.3; 6.x → 6.1, 6.2; 7.1 зависит от 5.3 и 6.2; 4.1 добавляет demo-покупателей; `rules/git.md` § «Параллельные дорожки». Переходы между сессиями — только `/new-session` ([[D-0021]]): `rules/sessions.md` в `always_rules`, раздел `CLAUDE.md`, «Как пользоваться», «Сквозные правила», строка «Переходы» во всех промтах | этот файл |
+| 2026-12-21 | 3.1 | done: `paymock` — платёж по ключу магазина (`Idempotency-Key`, `ON CONFLICT` + чтение, повтор — текущее состояние), публичное подтверждение тестовой картой по `client_secret` (чужой секрет — 404, отказ карты — исход `failed`), лента событий limit/offset без пропусков (`seq` под advisory-блокировкой, [[D-0017]]); ревизия `3a1f0c9d7b52`; пагинация [[D-0018]] — offset-примитивы кита, четыре списка `shop` (breaking, docs-дельта), курсор из кита удалён, [[D-0014]] → superseded. Merge `7ecb6eb` в `origin/main`, Actions run 50793942220 — success; красный 141 тест до кода; `make verify` proven 17:47 (полный: 388 passed, red, mutate payment 93.42 % с 5 эквивалентными, money и card — 100 %, migrate-check); fuzz green — 8 исключений по окну владельца; NOP — все `Enforced at` слепых зон и ограничения БД. Не тестом: 503 `busy` ленты (xdist), номер карты в логах — проходом по коду | `.claude/scratchpad-paymock-payments.md` § Результат /test |
+| 2026-12-21 | 3.1 | accepted (штаб, A1–A8): merge `7ecb6eb` в `origin/main` (дерево = `8f32a6f`); Actions run 50793942220 — success; красный записан 17:04 до первого коммита кода 17:07, `make verify` proven 17:47 на влитом дереве (388 passed, мутации payment 93.42 % с 5 эквивалентными, money и card 100 %, migrate-check); breaking API `shop` задокументирован (`docs/web`, `docs/qa`); D-0014 → superseded; scratchpad `done`, Issues пуст | `.claude/scratchpad-paymock-payments.md` |
+| 2026-12-21 | 5.1 | done: SPA `frontend/` — Vite 8, React 19, TS 5.9 (пин из-за peer `openapi-typescript`), React Router 8, Oxlint с правилами хуков; вход demo-покупателем (JWT в `sessionStorage`, сброс на 401), каталог «Купить» = заказ + оплата, заказы limit/offset, три исхода оплаты, баланс в шапке, пополнение: dev-маршрут прокси Vite с ключом магазина → форма тестовой карты → статус «у оператора»; типы из OpenAPI (`src/api/generated`); стенд `payrecon-lane-b` ([[D-0028]]). Проверки: `npm run build`, `npm run lint` зелёные, `sk_test` и dev-маршрута в `dist` нет; сценарий [[D-0027]] headless на стенде lane-b — 16/16 (вход, `insufficient_funds` из каталога и заказов, 4242 оплачено, повтор — 409, 0002 отказ, не тестовая — 422, номер карты не в storage и консоли, рестарт `shop-api` → 401 → вход); `docs/frontend.md`. Merge `28aea87` в `origin/main` без checkout `main`, ветки задачи на remote нет; Python-гейты (ruff, format, lint-imports) зелёные; Actions run 50801427818 — success | `.claude/scratchpad-spa-core.md` § Decisions Log |
+| 2026-12-21 | 5.1 | accepted (штаб, A1–A8): merge `28aea87` в `origin/main` (дерево = `1dad850`, ветка от `7ecb6eb`, 8 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env` и `qa/` в merge нет — только `frontend/.env.example` с публичным dev-ключом `sk_test_payrecon_dev` (тот же, что в `.env.example` и `docker-compose.yml` с 3.1); Actions run 50801427818 — success; tdd `none`, проверки — сборка, линт, сценарий 16/16 на стенде lane-b; успешная оплата вживую перенесена в 5.3 по [[D-0027]], свой стенд — [[D-0028]], оба — выбор владельца; `docs/frontend.md` есть; scratchpad `done`, чеклист закрыт; `kb check` — 0 | `.claude/scratchpad-spa-core.md` |
+| 2026-12-21 | план | промт 5.2 сверен с итогами 5.1: стенд дорожки B — свой ([[D-0028]]), пересборка после изменения compose в 6.1 ([[D-0022]]), оплата через nginx — до `insufficient_funds` ([[D-0027]]), выяснить вид страницы пополнения в контейнере | этот файл |
+| 2026-12-21 | 6.1 | done: `tests/acceptance` — покупатели прогона SQL через psycopg ([[D-0023]]) и demo-вход, клиенты `shop`/`paymock`/`paymock_short_ttl`, ключ магазина; сценарии S1–S6: 401 без токена и с мусорным (`token_missing`/`token_invalid`, `api_key_missing`), чужой заказ 404 как несуществующий, сумма из каталога и 422 на `amount`, `insufficient_funds` без записи (I3), платёж оператора 4242/0002 и идемпотентный create, 409 финального и истёкшего (оба кода, [[D-0022]], [[D-0024]]); `python -m load` (профиль `load`, пороги — жёсткие и бюджет); compose — `PUBLISH_*_PORT`, `${IMAGE_TAG:-dev}`, `paymock-api-short-ttl` (без `.env` конфиг по умолчанию совпадает с прежним); `docs/acceptance.md`, `.schemathesis/` в `.gitignore`. Свежий стенд `payrecon-lane-c`: 19 passed два прогона подряд, красный по каждому S1–S6 на неверном ожидании; нагрузка 50/50/30 с — 68.5 rps, 0 unexpected/5xx/503, p95 2055 мс > бюджета 500 — FAIL, владелец принял как упор в железо хоста (колено: 10 — PASS, 25 — FAIL). Гейты ruff/format/pyright/lint-imports зелёные; merge `451754c` в `origin/main` без checkout `main`, ветки задачи на remote нет; Actions run 50801889585 — success | `.claude/scratchpad-acceptance-harness.md` § Decisions Log |
+| 2026-12-21 | 6.1 | accepted (штаб, A1–A8): merge `451754c` в `origin/main` поверх 5.1 (ветка от `7ecb6eb`, 6 фазовых коммитов, без трейлеров; разница merge и ветки побайтно равна диффу 5.1 — ручных правок при слиянии нет); ветки задачи на remote нет; `.env` и `qa/` в merge нет, `.schemathesis/` в `.gitignore`; Actions run 50801889585 — success; tdd `none`, проверки — 19 passed два прогона подряд на свежем `payrecon-lane-c`, красный по каждому S1–S6; [[D-0022]], [[D-0023]] — выбор владельца; scratchpad `done`, чеклист закрыт. Замечание: нагрузка 50/50/30 с — p95 2055 мс > бюджета 500 (FAIL принят владельцем как упор в хост; колено 10 — PASS, 25 — FAIL, один uvicorn ≈ 70–90 rps) — пункт в `open-issues.md` к 6.2 и 7.1 | `.claude/scratchpad-acceptance-harness.md` |
+| 2026-12-21 | 5.2 | done: `/history` — «Доступно» (`balance`, перечитывается при входе) и лента `GET /account/ledger` страницами по 20 (дата, причина по `kind` со ссылкой на `/orders`, сумма со знаком, остаток после); строки ленты вживую — с 4.1 ([[D-0029]]), вёрстка проверена подменой ответа; контейнер `frontend` (node:22-alpine → nginx-unprivileged 1.30.5, uid 101, :8080): прокси `/api/shop/`, `/api/paymock/` через `resolver 127.0.0.11` + переменная, SPA fallback, кэш assets; сервис `frontend` последним в `docker-compose.yml` (`PUBLISH_FRONTEND_PORT`, `IMAGE_TAG`, ждёт healthy API); сценарий 5.1 через nginx на стенде lane-b — до `insufficient_funds`, пересоздание `shop-api` → 401 и «Сессия истекла», 5xx нет, `sk_test` в образе нет; `.github/workflows/frontend.yml` (lint, build, проверка ключа, docker build); B9 — раздача nginx закрыта; merge `ddb37c4` — Actions gates 50805853218 и frontend 50805853221 success. Владельцу: дорожке C — `PUBLISH_FRONTEND_PORT=28080` в env-наборе стенда | `.claude/scratchpad-spa-history.md` § Decisions Log |
+| 2026-12-21 | 5.2 | accepted (штаб, A1–A8): merge `ddb37c4` в `origin/main` (дерево = `645e0f0`, ветка от `451754c`, 5 фазовых коммитов, без трейлеров); ветки задачи на remote нет; `.env`, `qa/`, `docker-compose.local.yml` в merge нет; Actions gates 50805853218 и frontend 50805853221 — success; tdd `none`, проверки — сценарий 5.1 через nginx на стенде lane-b, `sk_test` в образе нет; строки ленты вживую — в 5.3 по [[D-0029]] (выбор владельца); `docs/frontend.md` дополнен; scratchpad `done`, чеклист закрыт. К 6.2: стенду дорожки C — `PUBLISH_FRONTEND_PORT=28080` (сервис `frontend` теперь в compose) | `.claude/scratchpad-spa-history.md` |
+| 2026-12-21 | 3.2 | done: `paymock` — вебхуки событий платежа с подписью кита (`kit.webhooks`, `t=…,v1=…` HMAC-SHA256), тело = элемент ленты; доставка опросом таблиц ([[D-0024]]): `webhook_deliveries` в транзакции события, диспетчер раз в 1 с (`claim_due`, MATERIALIZED CTE + `SKIP LOCKED`, аренда), воркер шлёт вне транзакции и пишет исход только для той же попытки; повторы 5 × 10 с/1 мин/5 мин/30 мин (B8 — допущение); правила сбоев `deliver`/`drop`/`delay` (специфичность, `remaining`, soft delete); панель по ключу магазина ([[D-0025]]): `POST/GET/DELETE /fault-rules`, `GET /webhook-deliveries`, `POST /events/{id}/redeliver` мимо правил ([[D-0026]]); истечение — сверка раз в 2 с, `confirm` на `expired` → `payment_expired`; роли `worker` и `scheduler`, `httpx2` в рантайм кита (B11), ревизия `12d3def76534`. Тесты red-first: 53 красных до кода (`red-check` proven на финальном дереве), S3 — +4 файла (N1 и аренда, CHECK новых таблиц, OpenAPI границ, детали домена), NOP по слепым зонам, мутации `faults`/`deliveries`/`payment`/`kit.webhooks` — 100%; fuzz нашёл дефект схемы `FaultRuleIn` (сырые `ge`/`le`) — исправлен `2f56928`, 2 отклонения приняты владельцем в `qa/fuzz/exclusions.yml`; `make verify` proven (`red` — NOTE: после слияния `origin/main` merge-base не предок записи, отзыв в центр); merge `8cbe1a1` в `origin/main` (`--no-ff`), ветки задачи на remote нет | `.claude/scratchpad-paymock-webhooks.md` § Результат /test |
+| 2026-12-21 | 3.2 | accepted (штаб, A1–A8): merge `8cbe1a1` в `origin/main` (дерево = `2f56928`); внутри ветки — слияние `origin/main` `4265372` без ручных правок (`git merge-tree` = дерево коммита); ветки задачи на remote нет, трейлеров нет, `.env` и `qa/` в merge нет (`.env.example` — dev-значения); Actions run 50816163747 — success; красный: t1 закрыт 18:34 до первого коммита кода 18:36, перезаписан 19:08 на базе `7ecb6eb` без кода (`impl_clean`) по окну владельца после правки только данных тестов — те же 53 nodeid, `red-check` proven на финальном дереве; `make verify` proven 19:51 на дереве `2f56928` (test, migrate-check, мутации `faults`, `deliveries`, `payment`, `kit.webhooks` — 100 %); шаг `red` в verify — advisory «post-hoc» из-за слияния `origin/main` в ветку (отзыв в центр тестирования подан реализатором); fuzz нашёл дефект `FaultRuleIn` — исправлен; `httpx2` в рантайме кита (B11) обоснован; D-0024…D-0026 — выбор владельца; scratchpad `done`. Промт 4.1 сверен: путь и секрет вебхука, `kit.webhooks`, клиент, D-0024, D-0029, слияние дорожки A | `.claude/scratchpad-paymock-webhooks.md` |

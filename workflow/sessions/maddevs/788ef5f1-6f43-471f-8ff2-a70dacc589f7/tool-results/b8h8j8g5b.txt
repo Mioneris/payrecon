@@ -1,0 +1,529 @@
+cc555ea Merge top-ups end to end with the operator's webhook (subphase 4.1)
+4005c20 Document top-ups and the operator webhook of the shop (top-up-webhook step s7)
+df19658 Connect the dev shop API to paymock as its merchant (top-up-webhook step s6)
+37474e2 Serve top-ups and the operator's webhook over HTTP (top-up-webhook step s5)
+6851d4b Add top-up storage and the paymock adapter of the payment operator (top-up-webhook step s4)
+.
+..
+.claude
+.dockerignore
+.env.example
+.git
+.github
+.gitignore
+.hypothesis
+.import_linter_cache
+.ruff_cache
+.schemathesis
+.venv
+Dockerfile
+GNUmakefile
+docker-compose.yml
+docs
+frontend
+packages
+pyproject.toml
+qa
+services
+tests
+uv.lock
+# .claude/testing.yml — контракт тестирования payrecon (центр ~/.claude/testing, /qa-install 2026-12-21).
+#
+# Факты — по наблюдаемому поведению, рядом якорь `# file:line` или `# проверено: <как>`. Неустановленное — null с
+# `# не установлено`. Расхождение с реальностью чинится в том же ходе. Брифинг установки —
+# .claude/briefing-qa-install-acceptance.md (§ «Факты контракта»).
+# Ключи [hook] читаются хуками центра — имена не менять.
+
+kit_version: 3.8.1                  # [hook] ~/.claude/testing/VERSION:1
+
+project: payrecon                   # compose стенда — payrecon-qa (qa.mk:49), dev — payrecon (docker-compose.yml:5)
+framework: fastapi                  # packages/kit/src/kit/http/app.py:44
+
+# ---------------------------------------------------------------- запуск
+# runner.requirements не задаётся: qa-образ ставит зависимости из корневого uv.lock (`uv sync --frozen`),
+# pins.py:67-70 такую сборку считает доверенной.
+
+gate:
+  watch_paths: [packages/, services/, qa/]          # раскладка workspace: pyproject.toml:2-3
+  ignore_paths: [docs/, .claude/, tests/acceptance/, "*.md"]   # tests/acceptance — чёрный ящик dev-compose (D-0007), не реализация
+  migration_paths: [services/*/migrations/*]        # services/*/alembic.ini:2; `*` проходит через `/` (fingerprint.py:53-55)
+
+# ---------------------------------------------------------------- стенд
+stand:
+  compose_file: qa/stand/compose.qa.yml
+  services:
+    - name: qa-shop
+      base_url: http://localhost:18481
+      container_port: 8000                          # kit/settings.py:125
+      health_path: /api/shop/health                 # kit/http/app.py:54 + shop/bootstrap/container.py:14
+      openapi_path: /api/shop/openapi.json          # kit/http/app.py:49; операций нет — fuzz с первых ручек (2.1)
+      config: { kind: pydantic, object: "shop.bootstrap.settings:load_settings", service: qa-shop, pythonpath: [/repo/services/shop/src, /repo/packages/kit/src] }   # карта рестарта int-NOP (compose: копия services/shop и packages/kit)
+    - name: qa-paymock
+      base_url: http://localhost:18482
+      container_port: 8000                          # kit/settings.py:125
+      health_path: /api/paymock/health              # kit/http/app.py:54 + paymock/bootstrap/container.py:14
+      openapi_path: /api/paymock/openapi.json       # kit/http/app.py:49; операции — с 3.1 (payments, events)
+      config: { kind: pydantic, object: "paymock.bootstrap.settings:load_settings", service: qa-paymock, pythonpath: [/repo/services/paymock/src, /repo/packages/kit/src] }
+      # Ключ магазина стенда, не JWT: fuzz шлёт его как Bearer (qa/support/fuzz_token.py paymock ← compose x-paymock-merchant).
+      fuzz: { token_cmd: "python qa/support/fuzz_token.py paymock" }
+      api_contract:                                 # design: scratchpad-paymock-payments § Design «HTTP (s6)»
+        auth:
+          scheme: api-key-bearer
+          header: "Authorization: Bearer {token}"
+          obtain: static                            # PAYMOCK_MERCHANT_API_KEY стенда, qa/stand/compose.qa.yml x-paymock-merchant; тесты — qa/support/paymock.py api_key()
+          public: ["POST /api/paymock/v1/payments/{payment_id}/confirm"]   # по client_secret, без ключа
+        auth_levels:                                # оба — 401 + WWW-Authenticate: Bearer
+          - { name: no_token,      http: 401, code: api_key_missing }
+          - { name: garbage_token, http: 401, code: api_key_invalid }   # неверный ключ и чужая схема (Basic)
+          - { name: foreign_owner, http: 404, code: payment_not_found } # confirm: неверный client_secret или секрет другого платежа
+  database:
+    engine: postgres
+    version: "18"                   # docker-compose.yml:42
+    host: 127.0.0.1
+    port: 15481                     # свободен (ss -ltn), не в ~/.claude/prod-denylist.txt
+    name: qa_payrecon_db
+    user_env: QA_DB_USER
+    password_env: QA_DB_PASSWORD
+    migrations: alembic             # services/*/alembic.ini; схему и <schema>.alembic_version создаёт kit/db/migrations.py:64-78
+  # redis: не задаётся — Redis в проекте нет (D-0004)
+  seed: null                        # сид — ревизия данных alembic (покупатели, счета, товары), ставится qa-migrate-shop; отдельной команды нет. # design: scratchpad-customers-catalog-orders § Design
+  background:                       # paymock 3.2 (D-0024): доставка вебхуков и истечение — опросом таблиц, без outbox
+    worker: qa-paymock-worker       # python -m paymock worker (qa/stand/compose.qa.yml); задачи paymock/presentation/tasks.py
+    beat: qa-paymock-scheduler      # одна реплика; PERIODIC: диспетчер доставок 1 с, сверка истечения 2 с — на стенде не сужено
+    app: paymock.presentation.tasks # register_tasks(broker) — брокер строит процесс (paymock/bootstrap/processes.py)
+  # Код, который исполняют сервисы STAND_RESTART без своей записи services[] (kit 3.8): слом paymock рестартует воркер и
+  # планировщик, заглушка кода реализации не исполняет.
+  code_run_by_service:
+    qa-paymock-worker: [services/paymock/src, packages/kit/src]
+    qa-paymock-scheduler: [services/paymock/src, packages/kit/src]
+    qa-webhook-sink: []
+
+database:
+  logic_in_db: constraints         # paymock (3.1): uq_payments_merchant_id_idempotency_key (идемпотентность создания — ON CONFLICT), CHECK amount > 0, currency = USD, согласованность status/card_last4/failure_code, events.seq UNIQUE из paymock.events_seq, FK events → payments RESTRICT; pg_advisory_xact_lock(1885436269) порядка ленты — scratchpad-paymock-payments § Design. CHECK и FK таблиц shop: ck_orders_amount_positive, ck_orders_paid_at_matches_status, ck_products_price_positive, ck_accounts_*; ck_ledger_entries_{one_reference,reference_matches_kind,amount_sign,balance_after_not_negative}, uq_ledger_entries_{order_id,top_up_id}, FK ledger_entries → accounts/orders RESTRICT — NOP в S3. # design: scratchpad-customers-catalog-orders § Design, scratchpad-ledger-order-payment § Данные
+
+# ---------------------------------------------------------------- факты API
+# Форма ошибки кита: {code, message, extra} (kit/http/errors.py error_response). Общая для обоих сервисов.
+api_contract:
+  errors:
+    # code_path — путь kit (_dig: ключи через точку, без `$`): `$.code` давал «error body has no $.code» на любом теле (найдено S1 2.1)
+    validation: { http: 422, code_path: code, code: validation_failed, shape: "{code, message, extra: {errors: [{loc, msg, type}]}} (kit/http/errors.py:103-115)" }
+    not_found:  { http: 404, code_path: code, code: not_found, shape: "{code, message, extra}; домен — not_found (kit/errors.py:28), неизвестный адрес — route_not_found (errors.py:146)" }
+    conflict:   { http: 409, code_path: code, code: conflict, shape: "{code, message, extra} (kit/errors.py:35, errors.py:35)" }
+    business:   { http: 422, code_path: code, shape: "{code: rule_violation | код правила, message, extra} (kit/errors.py:42, errors.py:36)" }
+    unauthorized: { http: 401, code_path: code, shape: "{code: token_missing | token_invalid | token_expired | user_revoked, message, extra} (kit/auth/errors.py:6-23)" }
+    busy:       { http: 503, code_path: code, code: busy, shape: "{code: busy, message, extra: {retry_after_s}} + Retry-After (kit/errors.py:89-95, kit/http/errors.py:97-99, kit/db/uow.py:54-59)" }   # design: scratchpad-ledger-order-payment § E1
+    server:     { http: 500, shape: "{code: internal_error, message, extra: {request_id}} (kit/http/middleware.py:98-102)" }
+  auth:                             # demo-JWT (D-0005, D-0013: ключ подписи в памяти api). # design: scratchpad-customers-catalog-orders § Design
+    scheme: jwt-bearer
+    header: "Authorization: Bearer {token}"
+    obtain: login_endpoint
+    login: { method: POST, path: /api/shop/v1/demo/login, body: {customer_id: <uuid сидированного покупателя>}, token_path: $.access_token }
+    roles: { customer: "любой сидированный покупатель; тесты — Анна/Борис или свой покупатель в stand_db (qa/support/shop.py), fuzz — Fuzz" }
+    public: ["POST /api/shop/v1/webhooks/operator"]   # без Bearer: подпись Paymock-Signature (секрет стенда), 400 webhook_signature_invalid. # design: scratchpad-top-up-webhook § HTTP
+  auth_levels:                      # E4-E6 (заказы). # design: scratchpad-customers-catalog-orders § Design
+    - { name: no_token,      http: 401, code: token_missing }
+    - { name: garbage_token, http: 401, code: token_invalid }
+    - { name: foreign_owner, http: 404, code: order_not_found }   # GET /orders/{id} и POST /orders/{id}/pay (scratchpad-ledger-order-payment R6); GET /top-ups/{id} — top_up_not_found (scratchpad-top-up-webhook R8)
+  soft_delete: null                 # не применяется: удаления нет — сид без удаления, заказ меняет статус (Decisions Log 2.1, persistence.md:52-56)
+  pagination:                       # limit/offset во всём проекте — D-0018, .claude/rules/pagination.md; курсор (D-0014) снят
+    - name: default
+      params: [limit, offset]                       # limit 1..100 (умолчание 20), offset 0..2147483647 (умолчание 0); вне — 422 validation_failed
+      envelope: [items, total, limit, offset]       # total — вся область видимости актора; limit/offset — эхо запроса
+      max_limit: 100
+      max_offset: 2147483647
+      applies_to: [/api/shop/v1/demo/customers, /api/shop/v1/products, /api/shop/v1/orders, /api/shop/v1/account/ledger, /api/shop/v1/top-ups, /api/paymock/v1/events]   # design: scratchpad-paymock-payments § Design P1-P6; top-ups — scratchpad-top-up-webhook R9
+
+openapi:
+  schema_path: null                 # у каждого сервиса свой openapi_path (stand.services)
+  schema_load_timeout_sec: 120
+  schemathesis:                     # токен — TOKEN_CMD (qa/stand/stand.mk): логин сидированного Fuzz, тесты его не используют
+    config: qa/fuzz/schemathesis.toml
+    exclusions: qa/fuzz/exclusions.yml
+    covers: [validation, not_found, boundary, response_shape, basic_flows]
+
+# ---------------------------------------------------------------- изоляция
+isolation:
+  prefixes:
+    customer_name: "qa{run}{w}_{case}_"     # свой покупатель теста в stand_db (qa/support/shop.py: own_customer), customers.name varchar(100)
+    merchant_reference: "qa{run}{w}_{case}_"   # платёж теста (qa/support/paymock.py: unique), ^[\x21-\x7e]{1,64}$; строки paymock не удаляются — лента только растёт (D-0018)
+    idempotency_key: "qa{run}{w}_{case}_"      # заголовок Idempotency-Key, ^[\x21-\x7e]{1,255}$
+  singletons: []                    # таблиц нет. paymock.fault_rules без payment_id задевает события всех тестов: такие правила только в unit (W18), int — всегда с payment_id своего платежа
+
+# ---------------------------------------------------------------- моки
+mockable:                           # [hook] paymock поднят на стенде и в int не мокается; POST вебхука воркером paymock идёт в заглушку qa-webhook-sink (ниже), не мок
+  - operator_http                   # 4.1: HTTP shop → оператор в qa/unit адаптера (классификация отказов, провод); на стенде — настоящий qa-paymock
+never_mockable:                     # [hook]
+  - database
+  - repositories
+  - unit_of_work
+  - domain_services
+mock_points:
+  operator_http: [httpx2.MockTransport в kit.http.client.create_http_client(transport=) — qa/unit/shop/test_operator_adapter.py]
+# Заглушка стенда, не мок (3.2, scratchpad-paymock-webhooks § «Приёмник стенда»): qa-webhook-sink (qa/stand/webhook_sink.py) —
+# эндпоинт магазина, куда paymock шлёт вебхуки (PAYMOCK_MERCHANT_WEBHOOK_URL стенда). Что проверяет: ничего — принимает
+# любой POST и записывает сырое тело и заголовки; проверку подписи и тела делает тест (qa/support/webhooks.py, свой HMAC,
+# без kit.webhooks). Ответ — по маркеру merchant_reference платежа теста: sink503 → 503, sinkslow → 3 с (дольше таймаута
+# стенда 2 с), иначе 200. Отличие от настоящего получателя (shop 4.1): не отклоняет неверную подпись и дубли.
+# С 4.1 (scratchpad-top-up-webhook § «QA-стенд»): доставку, у которой merchant_reference — UUID (пополнение магазина),
+# sink после записи пересылает в qa-shop (POST /api/shop/v1/webhooks/operator, те же тело и заголовки подписи) и отвечает
+# ответом магазина; ссылки тестов paymock (qa…_<маркер><hex>) — не UUID, их поведение прежнее.
+
+# ---------------------------------------------------------------- сигналы качества
+mutation:
+  # Domain modules with logic, named one by one (paymock — 3.1): errors.py holds only class constants, mutmut ties none of its mutants
+  # to a test ("could not find any test case") — its codes are asserted by qa/int/shop and qa/unit/shop.
+  targets:                          # [hook] services/shop/src/shop/domain/{money,order,product,account,ledger,top_up}.py
+    - { path: services/shop/src/shop/domain/money.py, suites: [shop] }
+    - { path: services/shop/src/shop/domain/order.py, suites: [shop] }
+    - { path: services/shop/src/shop/domain/product.py, suites: [shop] }
+    - { path: services/shop/src/shop/domain/account.py, suites: [shop] }
+    - { path: services/shop/src/shop/domain/ledger.py, suites: [shop] }
+    - { path: services/shop/src/shop/domain/top_up.py, suites: [shop] }   # design: scratchpad-top-up-webhook § Домен
+    - { path: services/paymock/src/paymock/domain/payment.py, suites: [paymock] }   # design: scratchpad-paymock-payments § Домен
+    - { path: services/paymock/src/paymock/domain/money.py, suites: [paymock] }
+    - { path: services/paymock/src/paymock/domain/card.py, suites: [paymock] }
+    - { path: services/paymock/src/paymock/domain/faults.py, suites: [paymock] }       # design: scratchpad-paymock-webhooks § Домен (W18)
+    - { path: services/paymock/src/paymock/domain/deliveries.py, suites: [paymock] }   # W19
+
+# ---------------------------------------------------------------- миграции на данных (make migrate-check)
+migrations:
+  tool: alembic
+  sources: [packages/kit, services/shop, services/paymock]   # env.py сервиса импортирует kit.db.migrations
+  database_env: POSTGRES_DB         # kit/settings.py:45-51
+  init_sql: null                    # схему создаёт env миграций: kit/db/migrations.py:76-77
+  schemas: [shop, paymock]          # services/*/migrations/env.py:9
+  steps:
+    - { service: qa-runner, cwd: services/shop, pythonpath: ["{copy}/services/shop/src", "{copy}/packages/kit/src"] }
+    - { service: qa-runner, cwd: services/paymock, pythonpath: ["{copy}/services/paymock/src", "{copy}/packages/kit/src"] }
+  verify_sql: qa/stand/migrate_verify.sql  # I1 и fillfactor после ревизии ledger_entries
+  expected_row_changes: [shop.customers, shop.accounts]  # data-ревизия c27e5f0a9b13 (4.1, R23): +4 покупателя и их счета; состав проверяет migrate_verify.sql
+  # D-0011: на пустых ревизиях migrate-check красный по замыслу кита (migrate_check.py:393-394) — зелёный с первой таблицей (2.1)
+
+# ---------------------------------------------------------------- известное
+known_traps:
+  - "503 overloaded + Retry-After — пул/lock_timeout (kit/http/middleware.py:174-178)"
+  - "504 timeout — дедлайн запроса (kit/http/middleware.py:205-210)"
+  - "413 payload_too_large — по объявленной длине тела (kit/http/errors.py:81)"
+  - "405 method_not_allowed + заголовок Allow (kit/http/errors.py:147-155)"
+  - "/ready при недоступной БД — 503 {status: unavailable, failed: [...]} (kit/http/health.py:33-43)"
+  - "fuzz POST /api/paymock/v1/fault-rules без payment_id создаёт правило на все события стенда (drop/delay, remaining null — бессрочно): int-доставки после make fuzz ломаются до stand-reset. Тесты правил всегда с payment_id (qa/int/paymock/test_fault_rules.py)"
+known_gaps: []
+
+prod_guard:                         # [hook] дополнение к ~/.claude/prod-denylist.txt
+  hosts: []
+  ports: []
+__init__.py
+conftest.py
+fuzz
+int
+kit
+mutation
+pytest.ini
+requirements.txt
+stand
+support
+unit
+qa/.gitignore
+qa/pytest.ini
+qa/__init__.py
+qa/conftest.py
+qa/requirements.txt
+qa/fuzz/exclusions.yml
+qa/fuzz/schemathesis.toml
+qa/.state/green.json
+qa/.state/mutate-services__paymock__src__paymock__domain__money.py.mutants.json
+qa/.state/mutate-services__paymock__src__paymock__domain__deliveries.py.mutants.json
+qa/.state/flaky.json
+qa/.state/test-failed.json
+qa/.state/nop-junit.xml
+qa/.state/mutation-history.json
+qa/.state/mutate-services__shop__src__shop__domain__money.py.json
+qa/.state/run-nop.log
+qa/.state/mutate-services__paymock__src__paymock__domain__money.py.json
+qa/.state/mutate-services__shop__src__shop__domain__order.py.json
+qa/.state/mutate-services__paymock__src__paymock__domain__payment.py.mutants.json
+qa/.state/unit-green.json
+qa/.state/verify-run.json
+qa/.state/run-verify.log
+qa/.state/mutate-services__shop__src__shop__domain__top_up.py.mutants.json
+qa/.state/red-check.json
+qa/.state/run-suite-paymock.log
+qa/.state/flaky.json.lock
+qa/.state/test-runs.json
+qa/.state/mutate-services__shop__src__shop__domain__top_up.py.json
+qa/.state/mutate-services__shop__src__shop__domain__ledger.py.json
+qa/.state/mutate-services__shop__src__shop__domain__order.py.mutants.json
+qa/.state/migrate.json
+qa/.state/red.json
+qa/.state/mutate-services__paymock__src__paymock__domain__card.py.mutants.json
+qa/.state/mutate-services__paymock__src__paymock__domain__card.py.json
+qa/.state/red-junit.xml
+qa/.state/mutate-services__shop__src__shop__domain__product.py.mutants.json
+qa/.state/mutate-packages__kit__src__kit__webhooks.py.mutants.json
+qa/.state/verify.md
+qa/.state/mutate-services__shop__src__shop__domain__account.py.mutants.json
+qa/.state/suite-green.json
+qa/.state/mutate-services__shop__src__shop__domain__money.py.mutants.json
+qa/.state/run-red-check.log
+qa/.state/mutate-services__paymock__src__paymock__domain__faults.py.mutants.json
+qa/.state/mutate-services__paymock__src__paymock__domain__deliveries.py.json
+qa/.state/mutate-services__paymock__src__paymock__domain__faults.py.json
+qa/.state/nop-stand.json
+qa/.state/run-fuzz.log
+qa/.state/mutate-services__shop__src__shop__domain__account.py.json
+qa/.state/nop-files.json
+qa/.state/mutate-services__shop__src__shop__domain__ledger.py.mutants.json
+qa/.state/stand.json
+qa/.state/run-mutate.log
+qa/.state/mutate-services__shop__src__shop__domain__product.py.json
+qa/.state/nop.json
+qa/.state/mutate-services__paymock__src__paymock__domain__payment.py.json
+qa/.state/mutate-packages__kit__src__kit__webhooks.py.json
+qa/.state/verify.json
+qa/.state/run-mutate-kit.log
+qa/stand/migrate_verify.sql
+qa/stand/webhook_sink.py
+qa/stand/stand.mk
+qa/stand/migrate_seed.sql
+qa/stand/Dockerfile.fuzz
+qa/stand/compose.qa.yml
+qa/stand/Dockerfile.qa
+qa/int/conftest.py
+qa/unit/conftest.py
+qa/mutation/equivalent.md
+qa/.pytest_cache/.gitignore
+qa/.pytest_cache/CACHEDIR.TAG
+qa/.pytest_cache/README.md
+qa/support/__init__.py
+qa/support/shop.py
+qa/support/fuzz_token.py
+qa/support/paymock.py
+qa/support/ws.py
+qa/support/webhooks.py
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_paymock_src_paymock_domain_payment.py.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_shop_src_shop_domain_errors.py.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_shop_src_shop_domain_money.py_services_shop_src_shop_domain_order._2885860114.log
+qa/.state/verify-steps/test.log
+qa/.state/verify-steps/migrate-check.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_paymock_src_paymock_domain_card.py_services_paymock_src_paymock_do_3719903930.log
+qa/.state/verify-steps/red-check.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_shop_src_shop_domain_top_up.py.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_shop_src_shop_domain_errors.py_services_shop_src_shop_domain_money_3880172451.log
+qa/.state/verify-steps/mutate_MODULES_TO_MUTATE_services_shop_src_shop_domain_account.py_services_shop_src_shop_domain_ledg_1089956882.log
+qa/.state/migrate/counts-base.json
+qa/.state/migrate/counts-head.json
+qa/.state/migrate/base-revisions.json
+qa/.state/migrate/base-tables.json
+qa/int/paymock/test_paymock_constraints.py
+qa/int/paymock/test_confirm.py
+qa/int/paymock/test_webhook_attempts.py
+qa/int/paymock/test_webhook_constraints.py
+qa/int/paymock/test_payments.py
+qa/int/paymock/test_events_feed.py
+qa/int/paymock/test_webhook_journal.py
+qa/int/paymock/test_expiry.py
+qa/int/paymock/test_paymock_merchant.py
+qa/int/paymock/test_webhook_delivery.py
+qa/int/paymock/test_fault_rules_schema.py
+qa/int/paymock/test_paymock_paging.py
+qa/int/paymock/test_fault_rules.py
+qa/int/shop/test_account_stand.py
+qa/int/shop/test_top_up_edges.py
+qa/int/shop/test_order_payment.py
+qa/int/shop/test_demo_login.py
+qa/int/shop/test_catalog.py
+qa/int/shop/test_orders.py
+qa/int/shop/test_shop_paging.py
+qa/int/shop/test_top_up_flow.py
+qa/int/shop/test_operator_webhook.py
+qa/int/shop/test_top_ups.py
+qa/int/shop/test_shop_seed.py
+qa/int/shop/test_shop_constraints.py
+qa/unit/kit/test_webhook_signature.py
+qa/unit/kit/test_webhook_signature_details.py
+qa/unit/paymock/test_faults.py
+qa/unit/paymock/test_deliveries.py
+qa/unit/paymock/test_payment_details.py
+qa/unit/paymock/test_card.py
+qa/unit/paymock/test_webhook_domain_details.py
+qa/unit/paymock/test_payment.py
+qa/unit/paymock/test_paymock_money.py
+qa/unit/shop/test_operator_adapter.py
+qa/unit/shop/test_product.py
+qa/unit/shop/test_account.py
+qa/unit/shop/test_ledger.py
+qa/unit/shop/test_money.py
+qa/unit/shop/test_order_pay.py
+qa/unit/shop/test_top_up.py
+qa/unit/shop/test_order.py
+qa/.pytest_cache/v/randomly_seed
+qa/.state/migrate/head/services/paymock/pyproject.toml
+qa/.state/migrate/head/services/paymock/alembic.ini
+qa/.state/migrate/head/services/shop/pyproject.toml
+qa/.state/migrate/head/services/shop/alembic.ini
+qa/.state/migrate/head/packages/kit/pyproject.toml
+qa/.state/migrate/base/services/paymock/pyproject.toml
+qa/.state/migrate/base/services/paymock/alembic.ini
+qa/.state/migrate/base/services/shop/pyproject.toml
+qa/.state/migrate/base/services/shop/alembic.ini
+qa/.state/fuzz/qa-paymock/ops.txt
+qa/.state/fuzz/qa-paymock/junit-20261221T134400Z.xml
+qa/.state/fuzz/qa-paymock/fuzzed-schema.json
+qa/.state/fuzz/qa-paymock/junit-20261221T114149Z.xml
+qa/.state/fuzz/qa-paymock/schema.json
+qa/.state/fuzz/qa-paymock/junit-20261221T134034Z.xml
+qa/.state/fuzz/qa-paymock/skipped
+qa/.state/fuzz/qa-paymock/junit-20261221T134755Z.xml
+qa/.state/fuzz/qa-paymock/junit-20261221T134538Z.xml
+qa/.state/fuzz/qa-paymock/junit-20261221T113930Z.xml
+qa/.state/migrate/base/services/shop/migrations/script.py.mako
+qa/.state/migrate/base/services/shop/migrations/env.py
+qa/.state/fuzz/qa-shop/junit-20261221T090203Z.xml
+qa/.state/fuzz/qa-shop/junit-20261221T152045Z.xml
+qa/.state/fuzz/qa-shop/json-20261221T152045Z.json
+qa/.state/fuzz/qa-shop/junit-20261221T113913Z.xml
+qa/.state/fuzz/qa-shop/ops.txt
+qa/.state/fuzz/qa-shop/fuzzed-schema.json
+qa/.state/fuzz/qa-shop/junit-20261221T151448Z.xml
+qa/.state/fuzz/qa-shop/junit-20261221T114132Z.xml
+qa/.state/fuzz/qa-shop/junit-20261221T100906Z.xml
+qa/.state/fuzz/qa-shop/junit-20261221T085701Z.xml
+qa/.state/fuzz/qa-shop/junit-20261221T090336Z.xml
+qa/.state/fuzz/qa-shop/schema.json
+qa/.state/migrate/base/services/shop/migrations/versions/20261221_customers_accounts_products_orders_71deeab265b0.py
+qa/.state/migrate/base/services/shop/migrations/versions/20261221_demo_seed_917e2ccb5284.py
+qa/.state/migrate/base/services/shop/migrations/versions/20261221_ledger_entries_61ddd1055652.py
+qa/.state/migrate/base/services/shop/migrations/versions/20261221_init_fd0e2dc4fc5c.py
+qa/.state/migrate/head/services/paymock/migrations/script.py.mako
+qa/.state/migrate/head/services/paymock/migrations/env.py
+qa/.state/migrate/head/services/shop/migrations/script.py.mako
+qa/.state/migrate/head/services/shop/migrations/env.py
+qa/.state/migrate/base/services/paymock/migrations/script.py.mako
+qa/.state/migrate/base/services/paymock/migrations/env.py
+qa/.pytest_cache/v/cache/lastfailed
+qa/.pytest_cache/v/cache/nodeids
+qa/.state/migrate/base/services/paymock/migrations/versions/20261221_init_f4ca9c3d96c1.py
+qa/.state/migrate/base/services/paymock/migrations/versions/20261221_webhooks_faults_12d3def76534.py
+qa/.state/migrate/base/services/paymock/migrations/versions/20261221_payments_events_3a1f0c9d7b52.py
+qa/.state/migrate/base/services/shop/src/shop/py.typed
+qa/.state/migrate/base/services/shop/src/shop/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/__main__.py
+qa/.state/migrate/head/services/paymock/src/paymock/py.typed
+qa/.state/migrate/head/services/paymock/src/paymock/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/__main__.py
+qa/.state/migrate/head/services/paymock/migrations/versions/20261221_init_f4ca9c3d96c1.py
+qa/.state/migrate/head/services/paymock/migrations/versions/20261221_webhooks_faults_12d3def76534.py
+qa/.state/migrate/head/services/paymock/migrations/versions/20261221_payments_events_3a1f0c9d7b52.py
+qa/.state/migrate/head/services/shop/src/shop/py.typed
+qa/.state/migrate/head/services/shop/src/shop/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/__main__.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_customers_accounts_products_orders_71deeab265b0.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_demo_seed_more_customers.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_demo_seed_917e2ccb5284.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_ledger_entries_61ddd1055652.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_top_ups_webhook_events.py
+qa/.state/migrate/head/services/shop/migrations/versions/20261221_init_fd0e2dc4fc5c.py
+qa/.state/migrate/head/packages/kit/src/kit/py.typed
+qa/.state/migrate/head/packages/kit/src/kit/errors.py
+qa/.state/migrate/head/packages/kit/src/kit/logging.py
+qa/.state/migrate/head/packages/kit/src/kit/__init__.py
+qa/.state/migrate/head/packages/kit/src/kit/ioc.py
+qa/.state/migrate/head/packages/kit/src/kit/redis.py
+qa/.state/migrate/head/packages/kit/src/kit/ids.py
+qa/.state/migrate/head/packages/kit/src/kit/pagination.py
+qa/.state/migrate/head/packages/kit/src/kit/supervisor.py
+qa/.state/migrate/head/packages/kit/src/kit/inbox.py
+qa/.state/migrate/head/packages/kit/src/kit/heartbeat.py
+qa/.state/migrate/head/packages/kit/src/kit/domain.py
+qa/.state/migrate/head/packages/kit/src/kit/outbox.py
+qa/.state/migrate/head/packages/kit/src/kit/webhooks.py
+qa/.state/migrate/head/packages/kit/src/kit/uow.py
+qa/.state/migrate/head/packages/kit/src/kit/settings.py
+qa/.state/migrate/head/packages/kit/src/kit/authz.py
+qa/.state/migrate/base/services/paymock/src/paymock/py.typed
+qa/.state/migrate/base/services/paymock/src/paymock/__init__.py
+qa/.state/migrate/base/services/paymock/src/paymock/__main__.py
+qa/.state/migrate/base/packages/kit/pyproject.toml
+qa/.state/migrate/base/services/shop/src/shop/bootstrap/container.py
+qa/.state/migrate/base/services/shop/src/shop/bootstrap/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/bootstrap/providers.py
+qa/.state/migrate/base/services/shop/src/shop/bootstrap/settings.py
+qa/.state/migrate/base/services/shop/src/shop/bootstrap/http.py
+qa/.state/migrate/base/services/shop/src/shop/infrastructure/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/infrastructure/queries.py
+qa/.state/migrate/base/services/shop/src/shop/infrastructure/tokens.py
+qa/.state/migrate/base/services/shop/src/shop/infrastructure/repositories.py
+qa/.state/migrate/base/services/shop/src/shop/domain/errors.py
+qa/.state/migrate/base/services/shop/src/shop/domain/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/domain/product.py
+qa/.state/migrate/base/services/shop/src/shop/domain/account.py
+qa/.state/migrate/base/services/shop/src/shop/domain/ledger.py
+qa/.state/migrate/base/services/shop/src/shop/domain/money.py
+qa/.state/migrate/base/services/shop/src/shop/domain/order.py
+qa/.state/migrate/base/services/shop/src/shop/presentation/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/application/__init__.py
+qa/.state/migrate/base/services/shop/src/shop/application/ports.py
+qa/.state/migrate/base/services/shop/src/shop/application/views.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/container.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/processes.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/providers.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/settings.py
+qa/.state/migrate/head/services/paymock/src/paymock/bootstrap/http.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/secrets.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/queries.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/scheduling.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/webhooks.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/repositories.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/errors.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/events.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/card.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/faults.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/deliveries.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/money.py
+qa/.state/migrate/head/services/paymock/src/paymock/domain/payment.py
+qa/.state/migrate/head/services/paymock/src/paymock/presentation/tasks.py
+qa/.state/migrate/head/services/paymock/src/paymock/presentation/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/application/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/application/ports.py
+qa/.state/migrate/head/services/paymock/src/paymock/application/views.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/persistence/__init__.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/persistence/models.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/persistence/base.py
+qa/.state/migrate/head/services/paymock/src/paymock/infrastructure/persistence/mapper.py
+qa/.state/migrate/head/services/shop/src/shop/bootstrap/container.py
+qa/.state/migrate/head/services/shop/src/shop/bootstrap/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/bootstrap/providers.py
+qa/.state/migrate/head/services/shop/src/shop/bootstrap/settings.py
+qa/.state/migrate/head/services/shop/src/shop/bootstrap/http.py
+qa/.state/migrate/head/services/shop/src/shop/infrastructure/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/infrastructure/queries.py
+qa/.state/migrate/head/services/shop/src/shop/infrastructure/tokens.py
+qa/.state/migrate/head/services/shop/src/shop/infrastructure/operator.py
+qa/.state/migrate/head/services/shop/src/shop/infrastructure/repositories.py
+qa/.state/migrate/head/services/shop/src/shop/domain/errors.py
+qa/.state/migrate/head/services/shop/src/shop/domain/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/domain/top_up.py
+qa/.state/migrate/head/services/shop/src/shop/domain/product.py
+qa/.state/migrate/head/services/shop/src/shop/domain/account.py
+qa/.state/migrate/head/services/shop/src/shop/domain/ledger.py
+qa/.state/migrate/head/services/shop/src/shop/domain/money.py
+qa/.state/migrate/head/services/shop/src/shop/domain/order.py
+qa/.state/migrate/head/services/shop/src/shop/presentation/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/application/__init__.py
+qa/.state/migrate/head/services/shop/src/shop/application/ports.py
+qa/.state/migrate/head/services/shop/src/shop/application/views.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/middleware.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/tasks.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/schedule.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/__init__.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/policy.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/source.py
+qa/.state/migrate/head/packages/kit/src/kit/scheduling/process.py
+qa/.state/migrate/head/services/shop/src/shop/application/use_cases/__init__.py
+frontend.yml
+gates.yml
+(eval):1: no matches found: compose*
+./docker-compose.yml

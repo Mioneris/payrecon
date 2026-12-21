@@ -1,0 +1,660 @@
+     1	"""FastAPI application factory with the kit's edge already installed.
+     2	
+     3	A service adds its routers and dishka container; everything a client or a probe observes on every route
+     4	(error contract, ids, health, CORS, load shedding, the body limit) is identical across services.
+     5	
+     6	Every service lives under its own prefix on the shared host: ``/api/<svc>``. The gateway forwards the path unchanged
+     7	(an HTTPRoute ``PathPrefix`` match without a rewrite filter), so the service serves the prefix itself: health,
+     8	readiness and the OpenAPI schema sit under it here, and versioned routers are mounted under ``<prefix>/v1`` by the
+     9	service. An explicit router prefix is used rather than ``root_path``, whose meaning is "a proxy stripped this".
+    10	"""
+    11	
+    12	import re
+    13	from typing import Final
+    14	
+    15	from fastapi import FastAPI
+    16	from starlette.middleware.cors import CORSMiddleware
+    17	from starlette.types import Lifespan
+    18	
+    19	from kit.http.errors import install_error_handlers
+    20	from kit.http.health import ReadinessChecks, health_router
+    21	from kit.http.middleware import (
+    22	    BodyLimitMiddleware,
+    23	    CorrelationMiddleware,
+    24	    OverloadMiddleware,
+    25	    UnhandledErrorMiddleware,
+    26	)
+    27	from kit.settings import HttpSettings
+    28	
+    29	_PREFIX: Final = re.compile(r"^(/[a-z0-9][a-z0-9-]*)+$")
+    30	
+    31	
+    32	def create_http_app(  # noqa: PLR0913 - keyword-only: every argument is named at the call site
+    33	    *,
+    34	    title: str,
+    35	    version: str,
+    36	    path_prefix: str,
+    37	    http: HttpSettings,
+    38	    readiness: ReadinessChecks,
+    39	    lifespan: Lifespan[FastAPI] | None = None,
+    40	) -> FastAPI:
+    41	    if not _PREFIX.fullmatch(path_prefix):
+    42	        msg = f"path prefix must look like /api/<service>, got {path_prefix!r}"
+    43	        raise ValueError(msg)
+    44	    app = FastAPI(
+    45	        title=title,
+    46	        version=version,
+    47	        lifespan=lifespan,
+    48	        debug=False,
+    49	        openapi_url=f"{path_prefix}/openapi.json",
+    50	        docs_url=f"{path_prefix}/docs",
+    51	        redoc_url=None,
+    52	    )
+    53	    install_error_handlers(app)
+    54	    app.include_router(health_router(readiness), prefix=path_prefix)
+    55	    # Added last = outermost. The body limit is added first, inside the ids and CORS layers: the refusal it answers
+    56	    # itself, by the declared length, carries their headers like any other answer.
+    57	    app.add_middleware(BodyLimitMiddleware, max_body_bytes=http.max_body_bytes)
+    58	    # Ids are bound outside the 500 handler, so its error line carries them.
+    59	    app.add_middleware(UnhandledErrorMiddleware)
+    60	    # Inside CORS so a refusal carries CORS headers and the browser lets the client read it; outside the 500 handler
+    61	    # so a request it has abandoned is cancelled, not turned into a 500.
+    62	    app.add_middleware(
+    63	        OverloadMiddleware,
+    64	        max_in_flight=http.max_in_flight,
+    65	        read_timeout_s=http.read_timeout_s,
+    66	        exempt_paths=(f"{path_prefix}/health", f"{path_prefix}/ready"),
+    67	    )
+    68	    if http.cors_origins:
+    69	        app.add_middleware(
+    70	            CORSMiddleware,
+    71	            allow_origins=http.cors_origins,
+    72	            allow_credentials=True,
+    73	            allow_methods=["*"],
+    74	            allow_headers=["*"],
+    75	            expose_headers=["x-request-id", "x-correlation-id"],
+    76	        )
+    77	    app.add_middleware(CorrelationMiddleware)
+    78	    return app
+    79	"""ASGI middlewares: request ids with one access log line, load shedding, the body limit and the last-resort 500."""
+    80	
+    81	import asyncio
+    82	import logging
+    83	import time
+    84	import uuid
+    85	from collections.abc import Collection
+    86	from typing import Final
+    87	
+    88	from starlette.types import ASGIApp, Message, Receive, Scope, Send
+    89	
+    90	from kit.http.errors import RequestBodyTooLargeError, body_too_large_response, error_response
+    91	from kit.logging import current_request_id, log_context
+    92	
+    93	logger = logging.getLogger(__name__)
+    94	
+    95	REQUEST_ID_HEADER: Final = "x-request-id"
+    96	CORRELATION_ID_HEADER: Final = "x-correlation-id"
+    97	OVERLOADED_CODE: Final = "overloaded"
+    98	TIMEOUT_CODE: Final = "timeout"
+    99	OVERLOADED_RETRY_AFTER_S: Final = 1
+   100	# Reads are safe to cut before their answer starts; a write may already be committed, so it always runs to the end.
+   101	_DEADLINED_METHODS: Final = frozenset({"GET", "HEAD"})
+   102	
+   103	
+   104	class CorrelationMiddleware:
+   105	    """Binds ``request_id`` and ``correlation_id`` for the request and echoes them in response headers.
+   106	
+   107	    A caller may pass its correlation id to continue a flow; otherwise the request starts a new one.
+   108	    """
+   109	
+   110	    def __init__(self, app: ASGIApp) -> None:
+   111	        self._app = app
+   112	
+   113	    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+   114	        if scope["type"] != "http":
+   115	            await self._app(scope, receive, send)
+   116	            return
+   117	        headers = {key.decode("latin-1"): value.decode("latin-1") for key, value in scope["headers"]}
+   118	        request_id = str(uuid.uuid7())
+   119	        correlation_id = headers.get(CORRELATION_ID_HEADER) or request_id
+   120	        status = 500
+   121	        started = time.perf_counter()
+   122	
+   123	        async def send_with_ids(message: Message) -> None:
+   124	            nonlocal status
+   125	            if message["type"] == "http.response.start":
+   126	                status = message["status"]
+   127	                message.setdefault("headers", [])
+   128	                message["headers"] += [
+   129	                    (REQUEST_ID_HEADER.encode(), request_id.encode()),
+   130	                    (CORRELATION_ID_HEADER.encode(), correlation_id.encode()),
+   131	                ]
+   132	            await send(message)
+   133	
+   134	        with log_context(request_id=request_id, correlation_id=correlation_id):
+   135	            try:
+   136	                await self._app(scope, receive, send_with_ids)
+   137	            finally:
+   138	                logger.info(
+   139	                    "http request",
+   140	                    extra={
+   141	                        "method": scope["method"],
+   142	                        "path": scope["path"],
+   143	                        "status": status,
+   144	                        "duration_ms": round((time.perf_counter() - started) * 1000, 1),
+   145	                    },
+   146	                )
+   147	
+   148	
+   149	class UnhandledErrorMiddleware:
+   150	    """Turns an unexpected exception into the 500 contract body and logs it as JSON with the traceback.
+   151	
+   152	    The text of the exception never reaches the client: it may contain SQL, ids or secrets.
+   153	    """
+   154	
+   155	    def __init__(self, app: ASGIApp) -> None:
+   156	        self._app = app
+   157	
+   158	    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+   159	        if scope["type"] != "http":
+   160	            await self._app(scope, receive, send)
+   161	            return
+   162	        response_started = False
+   163	
+   164	        async def tracking_send(message: Message) -> None:
+   165	            nonlocal response_started
+   166	            if message["type"] == "http.response.start":
+   167	                response_started = True
+   168	            await send(message)
+   169	
+   170	        try:
+   171	            await self._app(scope, receive, tracking_send)
+   172	        except Exception:
+   173	            logger.exception("unhandled error")
+   174	            if response_started:
+   175	                raise
+   176	            response = error_response(
+   177	                500,
+   178	                "internal_error",
+   179	                "Внутренняя ошибка сервера",
+   180	                {"request_id": current_request_id()},
+   181	            )
+   182	            await response(scope, receive, send)
+   183	
+   184	
+   185	class OverloadMiddleware:
+   186	    """Sheds load at the edge of a worker instead of letting requests queue up.
+   187	
+   188	    Past ``max_in_flight`` requests at once a new one is refused at once: 503 ``overloaded`` with ``Retry-After``.
+   189	    A GET or HEAD that has not started its answer within ``read_timeout_s`` gets 504 ``timeout``; an answer that has
+   190	    started runs to the end. Writes are counted but never cut off. WebSocket, lifespan and ``exempt_paths`` (the
+   191	    probes) pass uncounted, so a busy pod still answers its probes.
+   192	    """
+   193	
+   194	    def __init__(
+   195	        self,
+   196	        app: ASGIApp,
+   197	        *,
+   198	        max_in_flight: int,
+   199	        read_timeout_s: float,
+   200	        exempt_paths: Collection[str],
+   201	    ) -> None:
+   202	        self._app = app
+   203	        self._max_in_flight = max_in_flight
+   204	        self._read_timeout_s = read_timeout_s
+   205	        self._exempt_paths = frozenset(exempt_paths)
+   206	        self._in_flight = 0
+   207	
+   208	    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+   209	        if scope["type"] != "http" or scope["path"] in self._exempt_paths:
+   210	            await self._app(scope, receive, send)
+   211	            return
+   212	        # The check and the take have no await between them: no other request slips into the gap.
+   213	        if self._in_flight >= self._max_in_flight:
+   214	            await self._refuse(scope, receive, send)
+   215	            return
+   216	        self._in_flight += 1
+   217	        if scope["method"] in _DEADLINED_METHODS:
+   218	            await self._read_with_deadline(scope, receive, send)
+   219	            return
+   220	        try:
+   221	            await self._app(scope, receive, send)
+   222	        finally:
+   223	            self._in_flight -= 1
+   224	
+   225	    async def _read_with_deadline(self, scope: Scope, receive: Receive, send: Send) -> None:
+   226	        """Run a read in its own task and answer 504 if it has not started answering in time.
+   227	
+   228	        A deadline around the call itself is not enough: cancelling a request waits until its database session is
+   229	        closed, and SQLAlchemy closes it shielded from cancellation, so on a silent socket the 504 would come as late
+   230	        as the socket timeout. The abandoned handler finishes cancelling in the background and keeps its slot until
+   231	        then: it still holds a connection.
+   232	        """
+   233	        answered = False
+   234	        started = asyncio.Event()
+   235	
+   236	        async def guarded_send(message: Message) -> None:
+   237	            if answered:
+   238	                return  # the client already has its 504; a late answer of the abandoned handler goes nowhere
+   239	            if message["type"] == "http.response.start":
+   240	                started.set()
+   241	            await send(message)
+   242	
+   243	        handler = asyncio.ensure_future(self._app(scope, receive, guarded_send))
+   244	        handler.add_done_callback(self._settle)
+   245	        try:
+   246	            if await self._started_in_time(handler, started):
+   247	                await handler
+   248	                return
+   249	            answered = True
+   250	            handler.cancel()
+   251	            logger.warning("read deadline passed, handler abandoned", extra={"timeout_s": self._read_timeout_s})
+   252	            response = error_response(
+   253	                504,
+   254	                TIMEOUT_CODE,
+   255	                "Сервер не успел ответить, повторите запрос",
+   256	                {"request_id": current_request_id()},
+   257	            )
+   258	            await response(scope, receive, send)
+   259	        finally:
+   260	            # Stops the handler if this request itself is cancelled (a no-op once it has finished). Never a second time
+   261	            # after the 504: a repeated cancel would break the shielded close it is waiting for and free its slot early.
+   262	            if not answered:
+   263	                handler.cancel()
+   264	
+   265	    async def _started_in_time(self, handler: asyncio.Future[None], started: asyncio.Event) -> bool:
+   266	        start = asyncio.ensure_future(started.wait())
+   267	        try:
+   268	            await asyncio.wait((handler, start), timeout=self._read_timeout_s, return_when=asyncio.FIRST_COMPLETED)
+   269	        finally:
+   270	            start.cancel()
+   271	        return handler.done() or started.is_set()
+   272	
+   273	    def _settle(self, handler: asyncio.Future[None]) -> None:
+   274	        self._in_flight -= 1
+   275	        # Retrieve the outcome of an abandoned handler so asyncio does not log "exception was never retrieved";
+   276	        # an error of its own is already logged by the 500 middleware inside.
+   277	        if not handler.cancelled():
+   278	            handler.exception()
+   279	
+   280	    @staticmethod
+   281	    async def _refuse(scope: Scope, receive: Receive, send: Send) -> None:
+   282	        # No log line of its own: under overload it would be one per refused request, and the access line has the 503.
+   283	        response = error_response(
+   284	            503,
+   285	            OVERLOADED_CODE,
+   286	            "Сервер перегружен, повторите запрос через секунду",
+   287	            {"request_id": current_request_id()},
+   288	            {"Retry-After": str(OVERLOADED_RETRY_AFTER_S)},
+   289	        )
+   290	        await response(scope, receive, send)
+   291	
+   292	
+   293	class BodyLimitMiddleware:
+   294	    """Refuses a request body longer than ``max_body_bytes`` with 413 ``payload_too_large``.
+   295	
+   296	    A declared length past the limit is refused before the application is called, so not one byte is read. Otherwise
+   297	    the bytes are counted as the application reads them, whatever length was declared, and the read fails on the part
+   298	    that crosses the limit. A body no route reads is never taken into memory and is not counted. WebSocket and
+   299	    lifespan pass. The failed read raises inside the route, so the application's error handlers answer it; the refusal
+   300	    by the declared length is answered here, so this layer belongs inside the ids and CORS ones.
+   301	    """
+   302	
+   303	    def __init__(self, app: ASGIApp, *, max_body_bytes: int) -> None:
+   304	        self._app = app
+   305	        self._max_body_bytes = max_body_bytes
+   306	
+   307	    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+   308	        if scope["type"] != "http":
+   309	            await self._app(scope, receive, send)
+   310	            return
+   311	        if self._declares_too_much(scope):
+   312	            # No log line of its own: the access line has the 413.
+   313	            await body_too_large_response(self._max_body_bytes)(scope, receive, send)
+   314	            return
+   315	        taken = 0
+   316	
+   317	        async def counted_receive() -> Message:
+   318	            nonlocal taken
+   319	            message = await receive()
+   320	            if message["type"] == "http.request":
+   321	                taken += len(message.get("body", b""))
+   322	                if taken > self._max_body_bytes:
+   323	                    raise RequestBodyTooLargeError(self._max_body_bytes)
+   324	            return message
+   325	
+   326	        await self._app(scope, counted_receive, send)
+   327	
+   328	    def _declares_too_much(self, scope: Scope) -> bool:
+   329	        # A length that is not a plain number is left to the counter: it judges the bytes themselves.
+   330	        return any(
+   331	            name == b"content-length" and value.isdigit() and int(value) > self._max_body_bytes
+   332	            for name, value in scope["headers"]
+   333	        )
+   334	"""One error contract for every response that is not a success.
+   335	
+   336	Body: ``{"code": str, "message": str, "extra": {...}}``. ``code`` is the stable contract, ``message`` is Russian text
+   337	for people. Domain/application errors get their status by category, found along the MRO, so a new subclass is
+   338	mapped automatically. Framework errors (unknown route, wrong method, invalid input) are normalized to the same body.
+   339	"""
+   340	
+   341	import re
+   342	from collections.abc import Mapping
+   343	from functools import cache
+   344	from typing import Any, Final
+   345	
+   346	from fastapi import FastAPI, Request
+   347	from fastapi.exceptions import RequestValidationError
+   348	from fastapi.responses import JSONResponse
+   349	from fastapi.routing import iter_route_contexts
+   350	from pydantic import BaseModel, Field
+   351	from starlette.exceptions import HTTPException as StarletteHTTPException
+   352	from starlette.routing import compile_path
+   353	
+   354	from kit.errors import (
+   355	    AppError,
+   356	    ConflictError,
+   357	    ForbiddenError,
+   358	    NotFoundError,
+   359	    RuleViolationError,
+   360	    TooManyRequestsError,
+   361	    UnauthenticatedError,
+   362	    UnavailableError,
+   363	    ValidationFailedError,
+   364	)
+   365	
+   366	STATUS_BY_CATEGORY: Final[Mapping[type[AppError], int]] = {
+   367	    NotFoundError: 404,
+   368	    ConflictError: 409,
+   369	    RuleViolationError: 422,
+   370	    ValidationFailedError: 422,
+   371	    UnauthenticatedError: 401,
+   372	    ForbiddenError: 403,
+   373	    TooManyRequestsError: 429,
+   374	    UnavailableError: 503,
+   375	    AppError: 400,
+   376	}
+   377	PAYLOAD_TOO_LARGE_CODE: Final = "payload_too_large"
+   378	
+   379	
+   380	class ErrorBody(BaseModel):
+   381	    code: str = Field(description="Стабильный машинный код ошибки — контракт для клиента")
+   382	    message: str = Field(description="Текст для человека на русском; клиент локализует по code")
+   383	    extra: dict[str, Any] = Field(default_factory=dict[str, Any])
+   384	
+   385	
+   386	class RequestBodyTooLargeError(StarletteHTTPException):
+   387	    """The request body ran past the service's limit while it was being read.
+   388	
+   389	    An ``HTTPException`` on purpose: FastAPI re-raises only that kind from the read of a body, anything else becomes
+   390	    its bare 400.
+   391	    """
+   392	
+   393	    def __init__(self, max_bytes: int) -> None:
+   394	        super().__init__(status_code=413)
+   395	        self.max_bytes = max_bytes
+   396	
+   397	
+   398	def status_for(error_type: type[AppError]) -> int:
+   399	    return next(STATUS_BY_CATEGORY[cls] for cls in error_type.__mro__ if cls in STATUS_BY_CATEGORY)
+   400	
+   401	
+   402	def error_response(
+   403	    status: int,
+   404	    code: str,
+   405	    message: str,
+   406	    extra: Mapping[str, object] | None = None,
+   407	    headers: Mapping[str, str] | None = None,
+   408	) -> JSONResponse:
+   409	    body = ErrorBody(code=code, message=message, extra=dict(extra or {}))
+   410	    return JSONResponse(body.model_dump(mode="json"), status_code=status, headers=dict(headers or {}))
+   411	
+   412	
+   413	def body_too_large_response(max_bytes: int) -> JSONResponse:
+   414	    return error_response(413, PAYLOAD_TOO_LARGE_CODE, "Тело запроса слишком большое", {"max_bytes": max_bytes})
+   415	
+   416	
+   417	async def _body_too_large(_: Request, exc: Exception) -> JSONResponse:
+   418	    assert isinstance(exc, RequestBodyTooLargeError)  # noqa: S101 - registered for RequestBodyTooLargeError only
+   419	    return body_too_large_response(exc.max_bytes)
+   420	
+   421	
+   422	async def _app_error(_: Request, exc: Exception) -> JSONResponse:
+   423	    assert isinstance(exc, AppError)  # noqa: S101 - registered for AppError only
+   424	    status = status_for(type(exc))
+   425	    headers: dict[str, str] = {}
+   426	    if status == 401:  # noqa: PLR2004
+   427	        headers["WWW-Authenticate"] = "Bearer"
+   428	    if isinstance(exc, TooManyRequestsError):
+   429	        headers["Retry-After"] = str(exc.retry_after_s)
+   430	    if isinstance(exc, UnavailableError):
+   431	        # The request was fine and nothing was saved: the client repeats the same request after this many seconds.
+   432	        headers["Retry-After"] = str(exc.retry_after_s)
+   433	    return error_response(status, exc.code, exc.message, exc.extra, headers)
+   434	
+   435	
+   436	async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
+   437	    assert isinstance(exc, RequestValidationError)  # noqa: S101 - registered for RequestValidationError only
+   438	    # Every problem, not the first; only JSON-safe keys (``ctx`` may carry exception objects).
+   439	    problems = [
+   440	        {"loc": list(error.get("loc", ())), "msg": error.get("msg", ""), "type": error.get("type", "")}
+   441	        for error in exc.errors()
+   442	    ]
+   443	    return error_response(
+   444	        422,
+   445	        ValidationFailedError.code,
+   446	        ValidationFailedError.default_message,
+   447	        {"errors": problems},
+   448	    )
+   449	
+   450	
+   451	@cache
+   452	def _route_methods(app: FastAPI) -> tuple[tuple[re.Pattern[str], frozenset[str]], ...]:
+   453	    """Final routes of the app as (path regex, methods), built once on the first 405.
+   454	
+   455	    FastAPI >= 0.137 keeps included routers as a tree, so ``app.routes`` is not a flat list. ``iter_route_contexts``
+   456	    is what ``get_openapi`` uses to flatten it; it is not documented, so this is the only place that touches it.
+   457	    """
+   458	    return tuple(
+   459	        (compile_path(context.path)[0], frozenset(context.methods))
+   460	        for context in iter_route_contexts(app.routes)
+   461	        if context.methods and context.path
+   462	    )
+   463	
+   464	
+   465	def _allowed_methods(request: Request) -> list[str]:
+   466	    """All methods of the path.
+   467	
+   468	    Starlette and FastAPI report only the first partially matched route, so GET and POST declared by separate
+   469	    decorators would advertise just one of them.
+   470	    """
+   471	    path = request.scope["path"]
+   472	    app: FastAPI = request.app
+   473	    return sorted({method for regex, methods in _route_methods(app) if regex.match(path) for method in methods})
+   474	
+   475	
+   476	async def _http_error(request: Request, exc: Exception) -> JSONResponse:
+   477	    assert isinstance(exc, StarletteHTTPException)  # noqa: S101 - registered for HTTPException only
+   478	    if exc.status_code == 404:  # noqa: PLR2004
+   479	        return error_response(404, "route_not_found", "Адрес не найден")
+   480	    if exc.status_code == 405:  # noqa: PLR2004
+   481	        allowed = _allowed_methods(request)
+   482	        return error_response(
+   483	            405,
+   484	            "method_not_allowed",
+   485	            "Метод не поддерживается",
+   486	            {"allowed": allowed},
+   487	            {"Allow": ", ".join(allowed)},
+   488	        )
+   489	    if exc.status_code == 400:  # noqa: PLR2004
+   490	        # FastAPI gives up on a body it cannot decode (not UTF-8) with a bare 400 — malformed input like any other,
+   491	        # so it gets the validation contract every route documents, not a status no route declares.
+   492	        return error_response(
+   493	            422,
+   494	            ValidationFailedError.code,
+   495	            ValidationFailedError.default_message,
+   496	            {"errors": [{"loc": ["body"], "msg": str(exc.detail), "type": "body_unreadable"}]},
+   497	        )
+   498	    return error_response(exc.status_code, f"http_{exc.status_code}", str(exc.detail), headers=exc.headers)
+   499	
+   500	
+   501	def install_error_handlers(app: FastAPI) -> None:
+   502	    app.add_exception_handler(AppError, _app_error)
+   503	    app.add_exception_handler(RequestValidationError, _validation_error)
+   504	    app.add_exception_handler(StarletteHTTPException, _http_error)
+   505	    # Starlette looks a handler up along the MRO, so this one wins over the HTTPException handler above.
+   506	    app.add_exception_handler(RequestBodyTooLargeError, _body_too_large)
+   507	
+   508	
+   509	def error_responses(*errors: type[AppError]) -> dict[int | str, dict[str, Any]]:
+   510	    """``responses=`` for a route, generated from the errors its use case can raise.
+   511	
+   512	    Validation (422) is always listed: every route with input can fail it, and the client must see the shape.
+   513	    """
+   514	    codes_by_status: dict[int, list[str]] = {422: [ValidationFailedError.code]}
+   515	    for error in errors:
+   516	        codes_by_status.setdefault(status_for(error), []).append(error.code)
+   517	    return {
+   518	        status: {"model": ErrorBody, "description": "Коды: " + ", ".join(sorted(set(codes)))}
+   519	        for status, codes in sorted(codes_by_status.items())
+   520	    }
+   521	"""Error hierarchy shared by every layer.
+   522	
+   523	Pure Python on purpose: the domain raises these errors, so the module must not know about HTTP.
+   524	Each concrete error declares a stable machine ``code`` (the API contract) and a Russian ``default_message``
+   525	(text for people; clients localize by ``code``). The HTTP status is assigned by category in ``kit.http.errors``,
+   526	looked up along the exception MRO, so a new subclass is never left without a mapping.
+   527	"""
+   528	
+   529	from collections.abc import Mapping
+   530	from typing import ClassVar
+   531	
+   532	
+   533	class AppError(Exception):
+   534	    """Base of every expected error. Unexpected exceptions are not subclasses and end up as 500."""
+   535	
+   536	    code: ClassVar[str] = "error"
+   537	    default_message: ClassVar[str] = "Ошибка обработки запроса"
+   538	
+   539	    def __init__(self, message: str | None = None, *, extra: Mapping[str, object] | None = None) -> None:
+   540	        self.message = message or self.default_message
+   541	        self.extra: Mapping[str, object] = extra or {}
+   542	        super().__init__(self.message)
+   543	
+   544	
+   545	class NotFoundError(AppError):
+   546	    """The resource does not exist or is not visible to the actor (both look the same from outside)."""
+   547	
+   548	    code = "not_found"
+   549	    default_message = "Объект не найден"
+   550	
+   551	
+   552	class ConflictError(AppError):
+   553	    """The request collides with current state: a unique value is taken or the state changed concurrently."""
+   554	
+   555	    code = "conflict"
+   556	    default_message = "Конфликт с текущим состоянием"
+   557	
+   558	
+   559	class RuleViolationError(AppError):
+   560	    """The request is well-formed, but a business rule forbids it in the current state."""
+   561	
+   562	    code = "rule_violation"
+   563	    default_message = "Действие запрещено правилами"
+   564	
+   565	
+   566	class ValidationFailedError(AppError):
+   567	    """Input is malformed. Raised by the presentation layer; ``extra["errors"]`` lists every problem."""
+   568	
+   569	    code = "validation_failed"
+   570	    default_message = "Некорректные данные запроса"
+   571	
+   572	
+   573	class UnauthenticatedError(AppError):
+   574	    """No credentials, broken credentials, or the account is revoked."""
+   575	
+   576	    code = "unauthenticated"
+   577	    default_message = "Требуется авторизация"
+   578	
+   579	
+   580	class ForbiddenError(AppError):
+   581	    """The actor is known but the role does not allow the action."""
+   582	
+   583	    code = "forbidden"
+   584	    default_message = "Недостаточно прав"
+   585	
+   586	
+   587	class TooManyRequestsError(AppError):
+   588	    """The actor asks too often; the same request is taken after ``retry_after_s`` seconds (also in ``extra``)."""
+   589	
+   590	    code = "too_many_requests"
+   591	    default_message = "Слишком много запросов, повторите позже"
+   592	
+   593	    def __init__(
+   594	        self, message: str | None = None, *, retry_after_s: int, extra: Mapping[str, object] | None = None
+   595	    ) -> None:
+   596	        super().__init__(message, extra={**(extra or {}), "retry_after_s": retry_after_s})
+   597	        self.retry_after_s = retry_after_s
+   598	
+   599	
+   600	class UnavailableError(AppError):
+   601	    """Nothing is wrong with the request, but it cannot be served right now; the same request may succeed later."""
+   602	
+   603	    code = "unavailable"
+   604	    default_message = "Сервис временно недоступен, повторите запрос"
+   605	    # Seconds the client waits before repeating the same request.
+   606	    retry_after_s: ClassVar[int] = 1
+   607	
+   608	
+   609	class BusyError(UnavailableError):
+   610	    """Another transaction holds the rows this one needs: past the store's lock limit, or in a deadlock the store broke.
+   611	
+   612	    Nothing was saved; the same request may succeed once the other transaction ends.
+   613	    """
+   614	
+   615	    code = "busy"
+   616	    default_message = "Объект занят другим запросом, повторите"
+   617	"""``CurrentPrincipal`` over HTTP: the bearer token of the current request, checked once and cached."""
+   618	
+   619	from fastapi import Request
+   620	
+   621	from kit.auth.authenticator import Authenticator
+   622	from kit.auth.errors import TokenExpiredError, TokenInvalidError, TokenMissingError, UserRevokedError
+   623	from kit.authz import Principal
+   624	from kit.errors import AppError, ForbiddenError
+   625	from kit.redis import RedisUnavailableError
+   626	
+   627	# What every authenticated entry may answer, for ``error_responses``: no, bad, expired token; revoked user; the
+   628	# revocation list out of reach (the token is then refused with 503, not accepted unchecked).
+   629	AUTH_ERRORS: tuple[type[AppError], ...] = (
+   630	    TokenMissingError,
+   631	    TokenInvalidError,
+   632	    TokenExpiredError,
+   633	    UserRevokedError,
+   634	    RedisUnavailableError,
+   635	)
+   636	# An entry open to one staff role only adds the refusal of everyone else.
+   637	ROLE_ZONE_ERRORS: tuple[type[AppError], ...] = (*AUTH_ERRORS, ForbiddenError)
+   638	
+   639	_SCHEME = "bearer"
+   640	
+   641	
+   642	class BearerPrincipal:
+   643	    def __init__(self, request: Request, authenticator: Authenticator) -> None:
+   644	        self._request = request
+   645	        self._authenticator = authenticator
+   646	        self._principal: Principal | None = None
+   647	
+   648	    async def get(self) -> Principal:
+   649	        if self._principal is None:
+   650	            self._principal = await self._authenticator.authenticate(self._token())
+   651	        return self._principal
+   652	
+   653	    def _token(self) -> str | None:
+   654	        header = self._request.headers.get("authorization")
+   655	        if header is None:
+   656	            return None
+   657	        scheme, _, token = header.partition(" ")
+   658	        if scheme.lower() != _SCHEME or not token:
+   659	            raise TokenInvalidError
+   660	        return token.strip()

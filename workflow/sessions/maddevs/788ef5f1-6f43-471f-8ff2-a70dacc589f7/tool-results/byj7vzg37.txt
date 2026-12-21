@@ -1,0 +1,246 @@
+## Сквозные правила (каждая подфаза)
+
+- **Источник фактов** — этот файл, решения `knowledge/decisions/`, канон центра архитектуры
+  (`~/.claude/architecture/canon/INDEX.md` → файлы ситуации; новый сервис — `core/architecture.md` § «Чеклист нового
+  сервиса» и `core/lessons.md`), образцы `~/.claude/architecture/reference/{orders,stock}`.
+- **Git** — `rules/git.md`: ветка `feat/<слаг подфазы>` от `origin/main`, фазовые коммиты только файлов Scope,
+  слияние в `main` `--no-ff` и пуш; без трейлеров атрибуции. После пуша — статус Actions merge-коммита без `gh`:
+  `curl -s "https://api.github.com/repos/Mioneris/payrecon/actions/runs?head_sha=<sha>"` → `conclusion: success`.
+- **Гейты** до слияния: `ruff check --no-fix`, `ruff format --check`, `pyright -p pyproject.toml`, `lint-imports`;
+  с 1.2 — `make verify` для подфаз `red-first`; фронт — сборка и линт (5.x).
+- **Тесты** — `red-first` для подфаз, меняющих поведение бэкенда: S1 `/test red` в отдельной сессии, затем
+  `/continue`, `/qa-transfer`, `/test`. Падающий тест не удаляется и не скипается.
+- **Переходы между сессиями — только `/new-session`** ([[D-0021]], `rules/sessions.md`): каждую следующую сессию
+  цепочки открывает сама сессия командой `/new-session` с готовым промтом; промт владельцу не выдаётся, даже если
+  команда велит «один промт и стоп»; конвейер не используется; развилка «здесь или в новой сессии» — окном.
+- **Документация подфазы**: `knowledge/system.md` (части и механизмы, которые подфаза ввела), `knowledge/glossary.md`
+  (новые термины), `D-NNNN` на каждое решение уровня `high`, строка «Журнала фаз»; в репо — фрагмент `docs/`
+  (архитектура, допущения, эксплуатация) той части, что подфаза ввела. 7.1 собирает, а не пишет с нуля.
+- **Допущения ТЗ** («где поведение не определено — выберите разумный вариант и зафиксируйте») — по мере принятия в
+  «Допущения» ниже и в docs; 7.1 переносит их в сдаточный документ.
+- **Пагинация** — `rules/pagination.md` ([[D-0018]]): единый limit/offset `{items, total, limit, offset}`, включая ленту
+  сверки ([[D-0017]]: только добавление, `seq` в порядке commit); курсорных списков в новом коде нет.
+- **Сокращения** ([[D-0020]]): закрывающий `/test` в 3.2–4.2 — мутационное тестирование только домена и денежных
+  use case'ов, fuzz и NOP — в полном объёме; 5.x — вид с полировкой, без графиков и фильтров, без тестов фронта.
+- **Код** — английский, проза и docs — русский. Деньги — `numeric(18,2)`, валюта USD, одна на систему.
+- **Объём** — только то, что в подфазе; всё сверх — строка в «Журнале фаз» или новая подфаза, не тихое расширение.
+
+## Модель системы
+
+### Сервисы и процессы ([[D-0009]], [[D-0004]])
+
+| Сервис (пакет) | Роли процессов | Назначение |
+|---|---|---|
+| shop (`shop`) | `api`, `worker`, `scheduler` | магазин: покупатели, каталог, заказы, баланс, пополнения, приём вебхуков, сверка |
+| paymock (`paymock`) | `api`, `worker`, `scheduler` | мок платёжного оператора: платежи, подтверждение картой из браузера, список операций, доставка вебхуков, панель сбоев |
+| frontend | nginx со статикой SPA | интерфейс покупателя и демо-панели ([[D-0006]]) |
+| инфраструктура | PostgreSQL 18, NATS JetStream | одна БД, схема на сервис; брокер задач Taskiq |
+
+Пакет оператора — `paymock`, не `operator`: имя занято модулем стандартной библиотеки. Связь shop ↔ paymock — только
+HTTP: shop вызывает API оператора, оператор шлёт вебхуки в shop, браузер подтверждает платёж картой прямо в публичной
+ручке оператора ([[D-0009]]). NATS между сервисами не используется: оператор — внешняя система, связь с ним честно
+моделируется HTTP. Межсхемных FK и общих таблиц нет.
+
+### Сущности shop (схема `shop`)
+
+| Сущность | Ключевые поля | Связи и инварианты |
+|---|---|---|
+| customer | id, name | сид demo-покупателей (2.1) |
+| account | id, customer_id, currency, balance | 1:1 с customer; `CHECK balance >= 0`; горячая строка — `FOR NO KEY UPDATE` |
+| product | id, sku, title, price | сид каталога, среди позиций товар за $80 ([[D-0008]]) |
+| order | id, customer_id, product_id, amount, status, paid_at | amount — снимок цены; `unpaid → paid` под блокировкой счёта |
+| top_up | id, customer_id, idempotency_key, amount, status, operator_payment_id, credited_via, credited_at, created_at, updated_at; recovered_by_run_id — в 4.2 | `created → pending → succeeded / failed / expired`, `created` → финальный тоже ([[D-0010]]); `operator_payment_id` уникален; `(customer_id, idempotency_key)` уникален; `succeeded` ⇔ `credited_via` и `credited_at`; `pending` держит платёж; пределы 1.00–10 000.00 ([[D-0032]]) |
+| ledger_entry | id, account_id, kind, amount, balance_after, top_up_id, order_id | неизменяемая лента; ровно одна ссылка; уникальность `top_up_id` и `order_id` — защита от двойного зачисления и списания |
+| webhook_event | id, event_id, payment_id, type, signature_ok, outcome, received_at | журнал приёма — строка на каждый запрос; `event_id` — индекс, не уникален: однократность приёма держит inbox кита ([[D-0030]]); outcome — `applied`, `duplicate`, `late`, `rejected`; без подписи — только `rejected` |
+| reconciliation_run | id, trigger, status, cursor_from, cursor_to, fetched, recovered, started_at, finished_at | trigger — `schedule` или `manual` |
+| reconciliation_item | id, run_id, top_up_id, operator_payment_id, action | action — `recovered`, `marked_failed`, `marked_expired`, `already_applied`, `unknown_payment` |
+| reconciliation_cursor | singleton: позиция курсора оператора | двигается только успешным запуском |
+
+Инварианты shop:
+- **I1** баланс счёта = сумма его проводок ≥ 0 в любой момент;
+- **I2** пополнение зачисляется не больше одного раза, каким бы путём ни пришло (вебхук, сверка, повтор, гонка);
+- **I3** заказ списывается не больше одного раза; отказ по нехватке средств ничего не пишет;
+- **I4** зачисление вебхуком и сверкой — одна и та же команда, отличается только `credited_via`.
+
+### Сущности paymock (схема `paymock`)
+
+| Сущность | Ключевые поля | Связи и инварианты |
+|---|---|---|
+| merchant | id, ключ API; с 3.2 — URL и секрет вебхука (`PAYMOCK_MERCHANT_WEBHOOK_URL`, `PAYMOCK_MERCHANT_WEBHOOK_SECRET`) | не таблица: один магазин в конфигурации `PAYMOCK_MERCHANT_*` (B14); ключ — `Authorization: Bearer`, сравнение по sha256 |
+| payment | id, merchant_id, merchant_reference, idempotency_key, client_secret, amount, status, card_last4, failure_code, expires_at, created_at, updated_at, version | `requires_payment → succeeded / failed / expired` ([[D-0010]]); подтверждение финального платежа — отказ; `merchant_reference` = id top_up магазина; `(merchant_id, idempotency_key)` уникален — повтор создания отдаёт тот же платёж; карта согласована со статусом (CHECK) |
+| event | id, payment_id, type, seq, created_at | `payment.succeeded`, `payment.failed`, `payment.expired`; полезная нагрузка вебхука; только вставка; `seq` — позиция в ленте сверки, берётся под advisory-блокировкой ленты в порядке commit ([[D-0017]]) |
+| webhook_delivery | id, event_id, trigger (`auto`/`manual`), fault, fault_rule_id, status, attempt, response_code, last_failure, next_attempt_at, delivered_at | `scheduled → delivered / failed`, `dropped` — сразу по правилу `drop`, без попыток; одна auto-доставка на событие в его транзакции; `next_attempt_at` — очередь диспетчера ([[D-0024]]); исход пишется, только если доставка ждёт ту же попытку; финальные статусы и связь статуса с `next_attempt_at`/`delivered_at` держат CHECK |
+| fault_rule | id, mode, delay_s, remaining, event_type, payment_id, is_deleted | `deliver`, `drop`, `delay`; `delay_s` только у `delay` (1..3600), `remaining` 1..1000 или бессрочно; применяется самое специфичное (платёж выше типа), затем старшее; расход — в транзакции события под `FOR NO KEY UPDATE`; soft delete; ручная доставка правила не читает ([[D-0026]]) |
+
+### Ключевые потоки
+
+1. **Пополнение**: SPA → shop `POST top-ups` (top_up `created`, commit) → shop → paymock `create payment` (после
+   commit, ключ идемпотентности = id top_up) → top_up `pending`, SPA получает `client_secret` → покупатель вводит
+   тестовую карту в форму **на странице магазина**, SPA подтверждает платёж прямо в публичной ручке paymock (данные
+   карты в бэкенд магазина не попадают) → payment `succeeded` → event → доставка вебхука (Taskiq) → shop проверяет
+   подпись, пишет webhook_event, зачисляет (I2, I4). Страница показывает **два уровня статуса** ([[D-0010]]): «у
+   оператора» — ответ мока на подтверждение, «на балансе» — опрос статуса пополнения в магазине. Магазин при возврате
+   покупателя у оператора сам не спрашивает. Не подтверждённый за срок платёж мок закрывает `expired` →
+   `payment.expired` → пополнение `expired` вебхуком или сверкой.
+2. **Сверка**: scheduler shop (`every`) или кнопка → тот же use case → лента событий paymock по смещению пачками ([[D-0017]], [[D-0018]]) →
+   для каждого финального платежа — та же команда зачисления / отказа / истечения → reconciliation_item → смещение вперёд.
+3. **Поздний вебхук**: зачисление уже есть → no-op, webhook_event `late`, баланс не меняется.
+4. **Оплата заказа**: блокировка строки счёта → проверка остатка → ledger_entry списания → баланс → order `paid`;
+   параллельный второй запрос ждёт блокировку и получает отказ «недостаточно средств» (R7).
+
+## Требования ТЗ → подфазы
+
+| R | Требование | Где реализуется | Где доказывается |
+|---|---|---|---|
+| R1 | Своя платёжная страница: сумма, запуск, состояние | 4.1, 5.1 | qa 4.1; acceptance 6.1; приёмка 8.1 |
+| R2 | Вебхук отражается на балансе без сверки | 3.2, 4.1 | qa 4.1; acceptance 6.1 |
+| R3 | Сверка отдельно от вебхуков, оба канала у мока, видно восстановленное | 3.1, 4.2, 5.2 | qa 4.2; acceptance 6.1 |
+| R4 | Поздний вебхук после сверки не меняет остаток | 4.2 | qa 4.2; acceptance 6.1 |
+| R5 | Оплата из баланса, результат виден | 2.2, 5.1 | qa 2.2; acceptance 6.1 |
+| R6 | История: остаток, статусы, что изменило баланс | 2.2, 4.1, 4.2, 5.2 | qa 2.2/4.x; приёмка 8.1 |
+| R7 | $100, две параллельные оплаты по $80: одна принята, вторая отказ | 2.2 | qa 2.2; acceptance 6.1 — «одна проверка» сдачи ([[D-0007]]) |
+| R8 | Выдерживает всплески нагрузки | 2.2, 4.1, 6.1 | нагрузочный сценарий 6.1 |
+| R9 | Сдача: README-запуск, решения и ограничения, экспорт сессий | 7.1, 8.1, 8.2 | приёмка 8.1 |
+
+## Блокеры и вопросы
+
+| # | Вопрос | Состояние | Где закрывается |
+|---|---|---|---|
+| B1 | Маскирование сведений о третьих лицах в экспорте; публичный GitHub и куда класть экспорт | решено [[D-0016]] (ответ рекрутера): метки с сохранением порядка и контекста; экспорт — в публичном репо | 8.2 |
+| B2 | `/qa-install` без сервиса невозможен | закрыт в 1.2: контракт по живым `shop` и `paymock` | 1.2 |
+| B3 | Следы донора `identity` в `kit.auth` | закрыт в 2.1: докстринги и префикс ключа отзыва без `identity`, `NoRevocations` ([[D-0005]]) | 2.1 |
+| B4 | Проверки у проверяющего без центра тестирования | решено [[D-0007]] | 1.2, 6.1, 8.1 |
+| B5 | Источник заказов | закрыт в 2.1: заказ из товара сида, сумма — цена каталога, клиент цену не передаёт ([[D-0008]]) | 2.1 |
+| B6 | Имя пакета оператора совпадает со stdlib `operator` | закрыт в 1.1: пакет и схема `paymock` | 1.1 |
+| B7 | Лента сверки: по `seq` платежей или по ленте событий | закрыт в 3.1 ([[D-0017]]): `GET /api/paymock/v1/events` — лента событий limit/offset в формате [[D-0018]], `seq` под advisory-блокировкой в порядке commit; без пропусков при параллельной записи — `qa/int/paymock/test_events_feed.py` | 3.1 |
+| B8 | Семантика повторов вебхука (число, паузы) и окно сверки (интервал, перекрытие) | повторы закрыты в 3.2 допущением: 5 попыток, паузы 10 с / 1 мин / 5 мин / 30 мин, таймаут 5 с (соединение 2 с), успех — только 2xx, без редиректов и jitter (`paymock.domain.deliveries.RetrySchedule`); окно сверки — 4.2 | 3.2, 4.2 |
+| B9 | Версия Node и раздача SPA (nginx, прокси `/api`) | частично закрыт в 5.1: Node 22 (`engines >=22.22`, `.nvmrc`), npm и `package-lock.json`, прокси Vite одного origin к `/api/shop` и `/api/paymock`; раздача nginx — 5.2 | 5.1, 5.2 |
+| B10 | Публичность ядра: кит и workflow существовали до задания | решено [[D-0002]], строка в сдаточном документе | 7.1 |
+| B11 | В рантайме кита нет HTTP-клиента (в lock только `httpx2` dev-группы), а исходящие вызовы нужны обоим сервисам | закрыт в 3.2: `httpx2` в рантайме кита, фабрика `kit.http.client.create_http_client` (без редиректов, корреляция из контекста); `aiohttp` отклонён — транзитивная зависимость taskiq | 3.2 (первым), 4.1 |
+| B12 | Приёма и подписи вебхуков нет ни в каноне, ни в ките (канон знает только события NATS с inbox) | закрыт: подпись — 3.2 (`kit.webhooks`, `t=<unix>,v1=<hex HMAC-SHA256("{t}." + тело)>`, окно 300 с); приём, журнал и дедупликация — 4.1, правило проекта `rules/webhooks.md` ([[D-0030]]) | 3.2, 4.1 |
+| B13 | Фронт вне канона архитектуры и центра тестирования | решено [[D-0006]]: проверки — сборка, линт, acceptance, приёмка 8.1 | 5.x |
+| B14 | Мок оператора по канону — полноценный сервис со слоями: тяжелее, чем нужно заглушке | принято: единообразие и тестируемость важнее; упрощения в моке — строкой в его брифинге | 3.1 |
+
+## Допущения (переносятся в сдаточный документ в 7.1)
+
+- Одна валюта USD, суммы `numeric(18,2)`; пределы суммы пополнения — 1.00–10 000.00 включительно ([[D-0032]]), вне —
+  422 `top_up_amount_out_of_range`.
+- Пополнение (4.1): `Idempotency-Key` обязателен, ключ свой у покупателя и хранится бессрочно; повтор с той же суммой —
+  то же пополнение и платёж (`Idempotent-Replayed: true`), с другой — 409 `idempotency_key_reused`, как у `paymock`
+  (IETF draft-ietf-httpapi-idempotency-key-header-09 § 2.7 советует 422 — расхождение принято: конвенция проекта и
+  фронт уже знают 409). `client_secret` не хранится ([[D-0031]]): на повторе магазин спрашивает платёж у оператора.
+- Вызов оператора из магазина — таймаут 5 с, соединение 2 с (как доставка вебхуков, B8, не сверено); таймаут, сбой
+  соединения, 5xx и 429 — 503 `operator_unavailable`, пополнение остаётся `created`, повтор с тем же ключом безопасен
+  (ключ оператора — id пополнения); иной 4xx оператора — пополнение `failed` и лог `error`.
+- Пополнение `created`, для которого оператор так и не создал платёж (сбой и покупатель не вернулся), остаётся
+  `created`: уборки нет.
+- Приём вебхука ([[D-0030]], `rules/webhooks.md`): неверная или нет подписи — 400 `webhook_signature_invalid`; подписанное,
+  но непригодное — 200 `rejected`; событие по финальному пополнению — 200 `late`; повтор — 200 `duplicate`. Журнал
+  растёт на каждый запрос, неподписанный спам ограничен лимитом тела (64 KiB) и перегрузкой; inbox без очистки до 4.2
+  (роли `worker`/`scheduler` у `shop` появятся там).
+- Оператор — мок ([[D-0009]]); его семантика (статусы, `client_secret`, подпись HMAC, повторы, курсор) — описана как
+  допущение. Реальной интеграции нет сознательно: нагрузку R8 через тестовый режим настоящего оператора не доказать.
+  Порт оператора в shop повторяет форму PaymentIntents/Events — адаптер настоящего оператора встаёт за него; в
+  сдаточном документе — «Путь к реальному оператору» (7.1).
+- Вход — demo, без паролей ([[D-0005]]): токен выдаётся любому покупателю сида. Ключ подписи генерируется в памяти
+  `api` при старте ([[D-0013]]): ключей нет ни в репо, ни в окружении; рестарт `api` требует повторного входа, реплика
+  `api` одна; отзыва токенов нет, токен живёт до `exp` (по умолчанию сутки).
+- Каталог — сид без управления ([[D-0008]]); заказ оплачивается целиком, частичной оплаты и возвратов нет.
+- Возвраты, chargeback и отмена успешного пополнения оператором — вне объёма.
+- Неподтверждённый платёж истекает у оператора через 30 минут (`PAYMOCK_PAYMENT_TTL_S=1800`, [[D-0010]]); граница
+  включительная; переход в `expired` делает сверка истечения `paymock` раз в 2 с ([[D-0024]], без таймера): платёж
+  истекает не позже срока + ~2 с; подтверждение после срока — 409 `payment_expired` и до, и после сверки.
+- Вебхук оператора ([[D-0024]], B8, B12): тело — элемент ленты `GET /events`, заголовки `Paymock-Event-Id` и
+  `Paymock-Signature` (формат по образцу `Stripe-Signature`, с первоисточником не сверен); повторы — 5 попыток с
+  паузами 10 с / 1 мин / 5 мин / 30 мин, затем `failed`; доставка — не чаще раза в секунду диспетчера (минимум taskiq),
+  потерянная передача воркеру ждёт аренду (таймауты + 30 с). Панель сбоев — по ключу магазина ([[D-0025]]), ручная
+  доставка — мимо правил ([[D-0026]]); повтор события получателю — штатный дубль, дедупликация по `event_id` — 4.1.
+- Ключ идемпотентности создания платежа хранится бессрочно; повтор с теми же параметрами отдаёт платёж в текущем
+  состоянии (у Stripe — 24 ч и исходный ответ). Мок принимает три тестовые карты Stripe: `4242…` — успех,
+  `4000000000000002` — `card_declined`, `4000000000009995` — `insufficient_funds`; другой номер — `card_not_supported`.
+- Номер карты вводится в форму SPA магазина и уходит прямо в мок; мок принимает только тестовые номера. В проде поле
+  карты — iframe оператора (ограничение PCI, [[D-0010]]).
+- Demo-JWT во фронте хранится в `sessionStorage` вкладки: переживает перезагрузку, у вкладки своя сессия, «Выход» —
+  локальная очистка (ручки logout нет). Платёж до 5.3 создаёт dev-маршрут прокси Vite с ключом магазина, только в
+  `npm run dev` (5.1).
+
+### Ф4. Пополнение и сверка
+
+#### 4.1 Пополнение end-to-end: инициация, статус, приём вебхука
+
+Цель: R1 и R2 — покупатель пополняет баланс, подтверждённое пополнение доступно без сверки.
+Входит: top_up, webhook_event; порт оператора в shop и HTTP-адаптер к paymock (вызов после commit, таймаут, ключ
+идемпотентности = id top_up, отказ оператора → `failed`); ручки: создать пополнение (пределы суммы, в ответе
+`client_secret` для формы на странице магазина — [[D-0009]]; `Idempotency-Key` от SPA — повтор возвращает то же
+пополнение, [[D-0010]]), статус пополнения (уровень «на балансе»), список своих пополнений; ручка приёма вебхука
+(подпись, журнал, дубликат → no-op); зачисление — команда из 2.2 с `credited_via = webhook`; `payment.failed` →
+top_up `failed`, `payment.expired` → `expired`; ревизия сида — ещё 3–5 именованных demo-покупателей для
+проверки несколькими вкладками ([[D-0020]]: ревизии alembic пишет только дорожка A).
+Готово, когда: сценарий «сумма → подтверждение картой в мок → вебхук → баланс» проходит на стенде; повторная доставка того же
+события не меняет баланс (I2); повтор создания с тем же `Idempotency-Key` — то же пополнение; неверная подпись —
+отказ без эффекта; `make verify` зелёный.
+Документация: `knowledge/system.md` (поток пополнения); docs — «Поток пополнения», пределы суммы в допущениях.
+
+```
+/investigate Подфаза 4.1 «Пополнение end-to-end: инициация, статус, приём вебхука» глобального плана payrecon.
+
+Суть: требования ТЗ R1 и R2 — покупатель пополняет баланс, подтверждённое пополнение доступно без сверки. В `shop`: top_up (customer_id, idempotency_key, amount, status `created` → `pending` → `succeeded`/`failed`/`expired`, operator_payment_id уникален, credited_via `webhook`/`reconciliation`, credited_at, recovered_by_run_id); webhook_event (event_id уникален, payment_id, type, signature_ok, outcome `applied`/`duplicate`/`late`/`rejected`, received_at). Порт оператора по форме PaymentIntents/Events и HTTP-адаптер к `paymock`: top_up `created` → commit → вызов оператора с ключом идемпотентности = id top_up → `pending` и `client_secret`; отказ или таймаут оператора — по правилам канона. Ручки: создать пополнение (`Idempotency-Key` от SPA, пределы суммы, в ответе `client_secret`), статус пополнения (уровень «на балансе»), список своих пополнений, приём вебхука (подпись, журнал, дубликат — no-op). Зачисление — команда из 2.2 с `credited_via = webhook`; `payment.failed` → `failed`, `payment.expired` → `expired`. FK ledger_entry.top_up_id → top_up — здесь.
+
+На входе: закрыты 2.2 (леджер, команда зачисления), 3.1 и 3.2 (API, вебхуки и истечение `paymock`). Итоги — `.claude/scratchpad-ledger-order-payment.md`, `.claude/scratchpad-paymock-payments.md`, `.claude/scratchpad-paymock-webhooks.md` (формат подписи, HTTP-клиент B11). Что уже есть после 3.2 (merge `8cbe1a1`): `paymock` шлёт вебхуки на `http://shop-api:8000/api/shop/v1/webhooks/operator` с секретом `PAYMOCK_MERCHANT_WEBHOOK_SECRET` (dev — `whsec_payrecon_dev_secret`; `docker-compose.yml`, `.env.example`) — путь ручки приёма и секрет `shop` согласовать с ними; тело вебхука = элемент ленты событий (`EventOut`); подпись — `kit.webhooks.verify` (`t=…,v1=…`, окно 300 с), исходящий HTTP — `kit.http.client.create_http_client` (`httpx2`); повторы доставки — 5 попыток (B8); роли `paymock` `worker` и `scheduler` в compose, истечение платежа шлёт `payment.expired`.
+
+Читать — только это:
+- План `.claude/knowledge/roadmap.md`: § «4.1 Пополнение end-to-end: инициация, статус, приём вебхука», § «Сущности shop (схема `shop`)» (I2, I4), § «Ключевые потоки» п. 1, § «Требования ТЗ → подфазы» (R1, R2), § «Блокеры и вопросы» (B11, B12).
+- Решения: `.claude/knowledge/decisions/D-0009-embedded-payment-form-mock.md` (порт по PaymentIntents/Events, `client_secret`), `.claude/knowledge/decisions/D-0010-payment-page-status-expiry.md` (два уровня статуса: магазин у оператора сам не спрашивает; `Idempotency-Key`; истечение), `.claude/knowledge/decisions/D-0024-paymock-delivery-polling.md` (как `paymock` доставляет), `.claude/knowledge/decisions/D-0029-spa-ledger-rows-deferred.md` (строки ленты `topup_credit` SPA ждёт от 4.1 по контракту `LedgerEntryOut`).
+- Канон: `~/.claude/architecture/canon/stacks/fastapi-async/persistence.md` § «Маппер, репозиторий, query» (чтение перед внешним вызовом), § «Блокировка или изоляция»; `~/.claude/architecture/canon/core/lessons.md` § «Инварианты и границы» (уникальность при гонке); `~/.claude/architecture/canon/stacks/fastapi-async/http-api.md` § «Ошибки», § «Деньги и числа в API», § «Middleware и перегрузка».
+- Образец: `~/.claude/architecture/reference/orders/src/orders/application/ports.py`, `~/.claude/architecture/reference/orders/src/orders/application/use_cases/reactions.py` (короткая транзакция до внешнего вызова), `~/.claude/architecture/reference/stock/src/stock/infrastructure/repositories.py` (`add_if_absent`).
+- Кит: `packages/kit/src/kit/messaging/inbox.py` (`SqlEventInbox` — кандидат на дедупликацию вебхуков), `packages/kit/src/kit/http/middleware.py` (`OverloadMiddleware`), `packages/kit/src/kit/webhooks.py` (подпись), `packages/kit/src/kit/http/client.py` (HTTP-клиент).
+- Правило: `.claude/rules/git.md` § «Параллельные дорожки» (дорожка A: перед слиянием `git switch main` и `git merge --ff-only origin/main` — `main` двигают и дорожки B, C).
+
+Выяснить: порядок транзакций и внешнего вызова; повтор при таймауте оператора; проверку подписи и журнал (B12 — в каноне вебхуков нет; кандидат в правило проекта `.claude/rules/`); дедупликацию по event_id и уникальность зачисления; переходы статусов; пределы суммы — допущение с числами; как стенд прогоняет поток с двумя сервисами и NATS.
+
+Не входит: сверка и поздний вебхук (4.2), интерфейс (5.3). Входит также ревизия сида: ещё 3–5 именованных demo-покупателей для проверки несколькими вкладками (`.claude/knowledge/decisions/D-0020-parallel-lanes-and-cuts.md`).
+
+Готово: на стенде «создать пополнение → подтвердить тестовой картой в `paymock` → вебхук → баланс» проходит; повторная доставка события баланс не меняет; повтор создания с тем же `Idempotency-Key` — то же пополнение; неверная подпись — отказ без эффекта; `make verify` зелёный.
+
+Дальше: брифинг под слагом `top-up-webhook`; без открытых вопросов — `/plan` в этой сессии: слаг `top-up-webhook`, ветка `feat/top-up-webhook` от `origin/main`, tdd `red-first`, риск high. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+```
+
+#### 4.2 Сверка: периодическая и ручная, восстановленные операции, поздний вебхук
+
+Цель: R3 и R4 — пропущенное восстанавливается по данным оператора, видно, что именно, поздний вебхук остатка не
+меняет.
+Входит: reconciliation_run, reconciliation_item, reconciliation_cursor; use case сверки (смещение в ленте событий [[D-0017]] с перекрытием `offset − K`,
+пачки, каждый платёж — в своей транзакции той же командой зачисления с `credited_via = reconciliation` или переход в
+`failed` / `expired`); периодический запуск `every()` (роли `worker`, `scheduler` shop) и ручка «сверить сейчас»; один запуск за
+раз; поздний вебхук → webhook_event `late`; гонка «вебхук и сверка одновременно» → одно зачисление; ручки: список
+запусков сверки, запуск с восстановленными операциями.
+Готово, когда: на стенде — `drop` на мок → пополнение `pending` → сверка → `succeeded`, `credited_via =
+reconciliation`, item `recovered`; затем доставка того же события → `late`, баланс прежний; параллельные вебхук и
+сверка — одно зачисление; рестарт shop во время доставки — восстановлено сверкой; `make verify` зелёный.
+Документация: `knowledge/system.md` (сверка); docs — «Сверка» (интервал, окно, что считается восстановленным).
+
+```
+/investigate Подфаза 4.2 «Сверка: периодическая и ручная, восстановленные операции, поздний вебхук» глобального плана payrecon.
+
+Суть: требования ТЗ R3 и R4 — магазин получает сведения об операциях отдельно от вебхуков, восстанавливает пропущенные пополнения, показывает, какие восстановлены; поздний вебхук остаток не меняет. В `shop`: reconciliation_run (trigger `schedule`/`manual`, status, cursor_from, cursor_to, fetched, recovered, started_at, finished_at), reconciliation_item (run_id, top_up_id, operator_payment_id, action `recovered`/`marked_failed`/`marked_expired`/`already_applied`/`unknown_payment`), reconciliation_cursor (singleton). Один use case сверки: список операций `paymock` по курсору с перекрытием, пачками; каждый платёж — в своей транзакции той же командой зачисления с `credited_via = reconciliation` или переходом в `failed`/`expired`; курсор двигается только успешным запуском; одновременно — один запуск. Запуск: периодически `every()` (роли `worker` и `scheduler` у `shop`) и ручкой «сверить сейчас». Поздний вебхук → webhook_event `late`. Ручки: список запусков, запуск с восстановленными операциями.
+
+На входе: закрыты 3.1 (лента событий для сверки, limit/offset, [[D-0017]]), 3.2 (сбои доставки), 4.1 (пополнение, команда зачисления, webhook_event). Итоги — `.claude/scratchpad-paymock-payments.md` (лента событий: limit/offset по `seq` в порядке commit, [[D-0017]], [[D-0018]] — «курсор» сверки здесь означает позицию в этой ленте, не курсорную пагинацию), `.claude/scratchpad-paymock-webhooks.md` (правила сбоев `drop`/`delay`, журнал доставок, повторная доставка — панель по ключу магазина, `docs/web/web-paymock-fault-panel.md`; истечение платежа), `.claude/scratchpad-top-up-webhook.md`. Что уже есть после 4.1 (merge `cc555ea`): общий шаг расчёта `SettleTopUp` (I4) — сверка зовёт его же, а не пишет своё зачисление; приём вебхука — inbox кита и журнал строкой на приём, финальное пополнение → 200 `late` ([[D-0030]], `.claude/rules/webhooks.md`); блокировки «счёт → пополнение»; `client_secret` не хранится ([[D-0031]]); ручки `docs/web/web-shop-top-ups.md`.
+
+Читать — только это:
+- План `.claude/knowledge/roadmap.md`: § «4.2 Сверка: периодическая и ручная, восстановленные операции, поздний вебхук», § «Сущности shop (схема `shop`)» (I2, I4), § «Ключевые потоки» пп. 2–3, § «Требования ТЗ → подфазы» (R3, R4), § «Блокеры и вопросы» (B8).
+- Решения: `.claude/knowledge/decisions/D-0004-canon-infra-nats-taskiq.md` (сверка — `every()` кита, тот же use case, что ручная), `.claude/knowledge/decisions/D-0010-payment-page-status-expiry.md` (истечение через сверку), `.claude/knowledge/decisions/D-0018-offset-pagination-sync-feed.md` (лента и списки — limit/offset), `.claude/knowledge/decisions/D-0024-paymock-delivery-polling.md` (фоновые роли `paymock` опросом таблиц — образец для ролей `shop`), `.claude/knowledge/decisions/D-0030-webhook-inbox-journal.md`.
+- Правила: `.claude/rules/webhooks.md`, `.claude/rules/paymock-background.md` (отступление от канона scheduling в `paymock`), `.claude/rules/git.md` § «Параллельные дорожки» (дорожка A: перед слиянием `git switch main` и `git merge --ff-only origin/main`).
+- Канон: `~/.claude/architecture/canon/stacks/fastapi-async/scheduling.md` § «Периодическое действие и сверка-страховка», § «Задача и роли», § «Грабли»; `~/.claude/architecture/canon/stacks/fastapi-async/persistence.md` § «Блокировка или изоляция», § «Грабли» (SKIP LOCKED); `~/.claude/architecture/canon/core/lessons.md` § «Состояния и жизненный цикл».
+- Образец: `~/.claude/architecture/reference/orders/src/orders/application/use_cases/reactions.py` (`ExpireOverdueOrders`: GRACE, BATCH, транзакция на объект), `~/.claude/architecture/reference/orders/src/orders/presentation/tasks.py` (`PERIODIC`), `~/.claude/architecture/reference/orders/src/orders/bootstrap/processes.py` (scheduler, worker), `~/.claude/architecture/reference/orders/src/orders/infrastructure/persistence/models.py` (частичный индекс).
+- Кит: `packages/kit/src/kit/scheduling/schedule.py` (`every`), `packages/kit/src/kit/scheduling/process.py`.
+
+Выяснить: как исключить две сверки одновременно (ручная и по расписанию); перекрытие смещения и момент его движения; платёж, которого магазин не знает; как отличить восстановленное от уже зачисленного; гонку «вебхук и сверка одновременно»; как стенд моделирует `drop`, поздний вебхук и рестарт магазина во время доставки; B8 — интервал и окно сверки (допущение с числами).
+
+Не входит: интерфейс панели сверки (5.3).
+
+Готово: на стенде `drop` → пополнение `pending` → сверка → `succeeded`, `credited_via = reconciliation`, item `recovered`; доставка того же события после — `late`, баланс прежний; параллельные вебхук и сверка — одно зачисление; рестарт магазина во время доставки — восстановлено сверкой; `make verify` зелёный.
+
+Дальше: брифинг под слагом `reconciliation`; без открытых вопросов — `/plan` в этой сессии: слаг `reconciliation`, ветка `feat/reconciliation` от `origin/main`, tdd `red-first`, риск high. Закрытие подфазы: git — `.claude/rules/git.md` (слияние ветки в `main` `--no-ff`, `git push origin main`); документация, статус `done` и строка «Журнала фаз» — `.claude/knowledge/roadmap.md` § «Сквозные правила (каждая подфаза)». Переходы — строго `.claude/rules/sessions.md`: каждую следующую сессию цепочки (`/test red`, `/continue`, `/test` после `/qa-transfer`, исправление) открывай сам через `/new-session` с готовым промтом; промт владельцу для вставки не выдавать; конвейер не использовать.
+```
+
+### Ф5. Интерфейс ([[D-0006]]) — дорожка B ([[D-0020]])

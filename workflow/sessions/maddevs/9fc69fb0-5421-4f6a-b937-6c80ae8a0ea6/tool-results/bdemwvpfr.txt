@@ -1,0 +1,442 @@
+     1	# qa — the only supported way to run the test suite (~/.claude/testing/rulebook/run.md).
+     2	# Source of truth: ~/.claude/testing — this file, the kit and the hooks are never copied into a project.
+     3	# A project includes it: `include $(HOME)/.claude/testing/make/qa.mk` in its untracked GNUmakefile
+     4	# (root Makefile tracked by git: `include Makefile` first) or in an untracked root Makefile. Wired by /qa-install.
+     5	# Host requirements: docker, python3 + PyYAML, git.
+     6	
+     7	SHELL := /bin/bash
+     8	.SHELLFLAGS := -eu -o pipefail -c
+     9	
+    10	PY        := python3
+    11	QA_HOME   ?= $(HOME)/.claude/testing
+    12	KIT       := $(QA_HOME)/kit
+    13	# Project stand variables (optional): STAND_BUILD, STAND_UP, STAND_RESTART, TOKEN_CMD, FUZZ_SEED_CMD.
+    14	# Everything else a target needs is a fact in .claude/testing.yml (migrations, config), read by kit tools.
+    15	# Set before the include (kit 3.2): otherwise the first target a project declares in stand.mk is what a bare `make` runs.
+    16	.DEFAULT_GOAL := qa-version
+    17	-include qa/stand/stand.mk
+    18	
+    19	# Variables a session may give on the command line, per target. `make` ignores a name it does not know — a typo or an old
+    20	# name would run the target without the value and say nothing. Here it stops, naming what the target takes. A flag is
+    21	# given as NAME=yes. Sub-makes get their values explicitly (MAKEOVERRIDES is empty), so a value never leaks into one.
+    22	MAKEOVERRIDES :=
+    23	QA_VARS_ALWAYS := QA_HOME QA_UPDATING STAND_BUILD STAND_UP STAND_RESTART TOKEN_CMD FUZZ_SEED_CMD
+    24	QA_VARS_test-unit-one := SERVICE_NAME_TO_UNIT_TEST EXTRA_PYTEST_ARGUMENTS
+    25	QA_VARS_test-suite := SUITE_NAMES_TO_RUN EXTRA_PYTEST_ARGUMENTS
+    26	QA_VARS_nop := TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE EXTRA_PYTEST_ARGUMENTS
+    27	QA_VARS_red-record := NEW_TESTS_TO_RECORD_AS_RED TASK_SLUG_FOR_RED_RECORD EXTRA_PYTEST_ARGUMENTS
+    28	QA_VARS_red-check := EXTRA_PYTEST_ARGUMENTS
+    29	QA_VARS_fuzz := SERVICE_NAME_TO_FUZZ FUZZ_EVERY_OPERATION EXTRA_SCHEMATHESIS_ARGUMENTS
+    30	QA_VARS_fuzz-one := $(QA_VARS_fuzz)
+    31	QA_VARS_mutate := MODULES_TO_MUTATE MUTATE_WHOLE_MODULE MUTATE_IN_RUNNER_OF_SERVICE
+    32	QA_VARS_migrate-check := MIGRATE_FROM_GIT_REF
+    33	QA_VARS_stand-restart-some := SERVICES_TO_RESTART
+    34	QA_VARS_verify := PROVE_ONLY_THESE_SUITES
+    35	QA_FLAGS := FUZZ_EVERY_OPERATION MUTATE_WHOLE_MODULE
+    36	QA_GIVEN := $(foreach v,$(.VARIABLES),$(if $(filter command line,$(origin $(v))),$(v)))
+    37	QA_ALLOWED := $(QA_VARS_ALWAYS) $(foreach g,$(MAKECMDGOALS),$(QA_VARS_$(g)))
+    38	QA_UNKNOWN := $(filter-out $(QA_ALLOWED),$(QA_GIVEN))
+    39	# Names kit 3.8 made plural (they take several values now): the stop names the new one.
+    40	QA_RENAMED_SUITE_NAME_TO_RUN := SUITE_NAMES_TO_RUN
+    41	QA_RENAMED_TEST_THAT_MUST_FAIL_ON_BROKEN_CODE := TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE
+    42	$(foreach v,$(QA_UNKNOWN),$(if $(QA_RENAMED_$(v)),$(error qa: $(v) is $(QA_RENAMED_$(v)) since kit 3.8 — it takes several names, space-separated)))
+    43	$(if $(QA_UNKNOWN),$(error qa: `make $(MAKECMDGOALS)` does not take $(QA_UNKNOWN) — it takes: $(or $(filter-out $(QA_VARS_ALWAYS),$(QA_ALLOWED)),no variables)))
+    44	$(foreach f,$(QA_FLAGS),$(if $(filter-out yes,$($(f))),$(error qa: $(f) is a flag — write $(f)=yes (got '$($(f))'))))
+    45	CONTRACT  := $(PY) $(KIT)/tools/contract_get.py
+    46	# fact of one service: its stand.services[] entry first, the project-level key as the default
+    47	SVC       := $(PY) $(KIT)/tools/contract_get.py service
+    48	PROJECT   := $(shell $(CONTRACT) project)
+    49	COMPOSE   := QA_UID=$$(id -u) QA_GID=$$(id -g) QA_KIT=$(KIT) docker compose --progress quiet -f $(shell $(CONTRACT) stand.compose_file) -p $(PROJECT)-qa
+    50	RUN       := $(COMPOSE) --profile tools run --rm qa-runner
+    51	# recursive (=), not immediate: KIT_IN is defined further down
+    52	TOOL       = $(COMPOSE) --profile tools run --rm -T --no-deps qa-runner python $(KIT_IN)/tools
+    53	PYTEST    := $(RUN) python -m pytest -c qa/pytest.ini
+    54	# Targets that start or check the stand themselves before pytest (test, test-suite, nop, red-record, red-check) run the runner
+    55	# without its depends_on (kit 3.8.1, D-0023): walking it starts a finished one-shot service (a migration) again on every
+    56	# pytest. A stand that is down is not brought up on the way — its tests error; `make stand-restart`.
+    57	PYTEST_ON_STAND := $(COMPOSE) --profile tools run --rm --no-deps qa-runner python -m pytest -c qa/pytest.ini
+    58	# What this branch is compared with: the target of the merge (.claude/git.yml `target`, else dev), else origin/HEAD.
+    59	BASE      := $(shell $(CONTRACT) base-ref)
+    60	# Services a stand holds: fuzz walks those with an OpenAPI schema.
+    61	FUZZ_SVCS := $(shell $(CONTRACT) fuzz-services)
+    62	# A stand may hold services whose unit layer cannot run in the shared runner: another image, another `src` package
+    63	# on the path. Such a service declares `unit` in its contract entry (service, suites_dir, pytest_ini, module_root)
+    64	# and gets its own process; without it everything stays exactly as before (<project-2>, 2026-09-24).
+    65	UNIT_SVCS := $(shell $(CONTRACT) unit-services)
+    66	UNIT_DIRS := $(shell $(CONTRACT) unit-dirs)
+    67	UNIT_IGNORE := $(foreach d,$(UNIT_DIRS),--ignore=$(d))
+    68	# the kit as seen inside a stand container (mount point)
+    69	KIT_IN    := qa/kit
+    70	PARALLEL  := -n auto
+    71	# Load average above the CPU count → `make test` gets half the CPUs as xdist workers, and green.json says so (load.py).
+    72	LOAD      := $(PY) $(KIT)/tools/load.py
+    73	# A failed full run is not a red run yet: the failed nodeids get one sequential rerun without xdist (flaky.py).
+    74	# Green alone → FLAKY in green.json and verify.md, recorded in qa/.state/flaky.json; red alone → the run is red.
+    75	FLAKY     := $(PY) $(KIT)/tools/flaky.py
+    76	RANDOM    := -p randomly
+    77	STAND_BUILD ?= qa-api
+    78	STAND_UP ?= qa-api
+    79	STAND_RESTART ?= qa-api
+    80	# Token for make fuzz: the project sets it in qa/stand/stand.mk (a command that prints one token) or per service
+    81	# (`fuzz.token_cmd`). Kit 3.5.0: no default — the login command of the Django stand is gone.
+    82	TOKEN_CMD ?=
+    83	# Content keys of the mutate and migrate-check reports (kit/tools/keys.py); verify.py decides what is still missing.
+    84	KEYS      := $(PY) $(KIT)/tools/keys.py
+    85	# Kit 3.4.0 (D-0088): a laptop that sleeps in the middle of a long target costs an hour and turns mutants into false
+    86	# `timeout`s (arena R1; auction 17ae20a2, ~1 h). `mutate` and `verify` re-run themselves once under `systemd-inhibit` (sleep
+    87	# and idle blocked until the target ends, the lock is released with it); a nested make (verify -> mutate) inherits
+    88	# QA_INHIBITED and runs as is. No usable systemd-inhibit (not installed, no login session) - one line and the run goes on
+    89	# as before. QA_INHIBITED=1 in the environment switches it off.
+    90	INHIBIT_CMD = systemd-inhibit --what=sleep:idle --who="qa kit" --why="make $@ is running" --mode=block
+    91	INHIBIT_SH  = [ -n "$${QA_INHIBITED:-}" ] || if $(INHIBIT_CMD) true >/dev/null 2>&1; then exec env QA_INHIBITED=1 $(INHIBIT_CMD) $(MAKE) --no-print-directory $@; else echo "qa: systemd-inhibit is not usable here - the machine may sleep during this run"; fi
+    92	
+    93	.PHONY: qa-version stand-up stand-down stand-restart stand-restart-some stand-reset test test-unit test-unit-one test-suite \
+    94	        nop red-record red-check fuzz fuzz-one mutate migrate-check qa-state kit-selftest verify
+    95	
+    96	# The kit is shared by every project. A different MAJOR stops the run (the contract or the layout changed: /qa-update);
+    97	# a different minor or patch only says so and runs — those releases keep the contract and are additive (kit 2.8.0).
+    98	# QA_UPDATING=1 turns even the major stop into a warning: /qa-update must run `make kit-selftest` and `make test` on the
+    99	# new kit BEFORE raising kit_version.
+   100	qa-version:
+   101		@want=$$($(CONTRACT) kit_version) && have=$$(cat $(QA_HOME)/VERSION) && \
+   102		if [ "$$want" = "$$have" ]; then exit 0; \
+   103		elif [ "$${want%%.*}" = "$${have%%.*}" ]; then echo "qa: project is on kit $$want, ~/.claude/testing is $$have — same major, running"; \
+   104		elif [ -n "$(QA_UPDATING)" ]; then \
+   105		  echo "qa: project is on kit $$want, ~/.claude/testing is $$have — QA_UPDATING=1, running anyway (/qa-update)"; \
+   106		else echo "qa: project is on kit $$want, ~/.claude/testing is $$have — major differs, run /qa-update"; exit 2; fi
+   107	
+   108	# The stand copies the implementation when it starts, so it runs the source it was started from, not the tree as it is
+   109	# now. Every start records that source (qa/.state/stand.json: fingerprint of watch_paths outside qa/ plus qa/stand/),
+   110	# and an int suite run by `test-suite` restarts the stand when the tree has moved on. No record — restart: the failure
+   111	# mode is a redundant restart, never a pass on a stale copy.
+   112	STAND_FP = $(PY) $(KIT)/tools/fingerprint.py . --stand
+   113	
+   114	# Stand checks before start: the image carries the project's pinned packages (runner.requirements), and an
+   115	# alembic project must not start against a database left by another branch at a revision this tree does not have.
+   116	# All no-ops when not applicable.
+   117	# stand-restart runs only the database part: it must not rebuild or check pins (kit 3.2.1: one list, not two to keep in step).
+   118	STAND_DB_PREPARE = $(TOOL)/stand_db.py check-revisions
+   119	STAND_PREPARE = $(TOOL)/pins.py check && $(STAND_DB_PREPARE)
+   120	
+   121	stand-up: qa-version
+   122		mkdir -p qa/kit
+   123		fp=$$($(STAND_FP)) && \
+   124		$(COMPOSE) build $(STAND_BUILD) && \
+   125		$(COMPOSE) stop $(STAND_RESTART) && \
+   126		$(STAND_PREPARE) && \
+   127		$(COMPOSE) up -d --wait $(STAND_UP) && \
+   128		$(PY) $(KIT)/tools/state.py stand --fingerprint "$$fp"
+   129	
+   130	stand-down:
+   131		$(COMPOSE) --profile tools down
+   132	
+   133	# Fresh process = current code.
+   134	stand-restart: qa-version
+   135		fp=$$($(STAND_FP)) && \
+   136		$(COMPOSE) stop $(STAND_RESTART) && \
+   137		$(STAND_DB_PREPARE) && \
+   138		$(COMPOSE) up -d --wait $(STAND_UP) && \
+   139		$(PY) $(KIT)/tools/state.py stand --fingerprint "$$fp"
+   140	
+   141	# Called by `make nop` only: SERVICES_TO_RESTART — the part of STAND_RESTART that runs the changed code
+   142	# (nop.py restart-services); the others keep running. Only those services come up (`--no-deps`, kit 3.8): `up` of the
+   143	# whole STAND_UP starts a one-shot service of `depends_on` (a migration, a seed) again, although it already ran on this
+   144	# stand. A service outside the set that has gone down stays down: its test errors, which is never a NOP.
+   145	stand-restart-some: qa-version
+   146		@test -n "$(SERVICES_TO_RESTART)" || { echo "usage: make stand-restart-some SERVICES_TO_RESTART='<compose services>'"; exit 2; }
+   147		fp=$$($(STAND_FP)) && \
+   148		$(COMPOSE) stop $(SERVICES_TO_RESTART) && \
+   149		$(STAND_DB_PREPARE) && \
+   150		$(COMPOSE) up -d --wait --no-deps $(SERVICES_TO_RESTART) && \
+   151		$(PY) $(KIT)/tools/state.py stand --fingerprint "$$fp"
+   152	
+   153	# Recreate the qa database from scratch: the only cure when it is ahead of the tree (another branch left revisions
+   154	# this one does not have). Never automatic for that case — that state may be what the other branch needs. `make fuzz` runs it
+   155	# itself after a fuzz run wrote into the stand (kit 3.0: no dirty mark). Kit 3.2: `stand_db.py reset` also flushes the
+   156	# Redis database of stand.redis.url_env (D-0008).
+   157	stand-reset: qa-version
+   158		fp=$$($(STAND_FP)) && \
+   159		$(COMPOSE) stop $(STAND_RESTART) && \
+   160		$(TOOL)/stand_db.py reset && \
+   161		$(COMPOSE) up -d --wait $(STAND_UP) && \
+   162		$(PY) $(KIT)/tools/state.py stand --fingerprint "$$fp"
+   163	
+   164	# The unit layer of the whole project: the shared runner, then every service that has its own. A green run is recorded
+   165	# (qa/.state/unit-green.json): `make verify PROVE_ONLY_THESE_SUITES=…` asks for it.
+   166	test-unit: qa-version
+   167		t0=$$(date +%s) && fp=$$($(PY) $(KIT)/tools/fingerprint.py .) && \
+   168		$(PYTEST) qa/unit $(UNIT_IGNORE) $(PARALLEL) $(RANDOM) && \
+   169		for s in $(UNIT_SVCS); do $(MAKE) --no-print-directory test-unit-one SERVICE_NAME_TO_UNIT_TEST=$$s || exit 1; done && \
+   170		$(PY) $(KIT)/tools/state.py unit --fingerprint "$$fp" --seconds "$$(( $$(date +%s) - t0 ))"
+   171	
+   172	# Unit layer of one service, in ITS runner: its image, its `pythonpath` (through its own pytest ini or the compose
+   173	# service's env) and its own suite directory.
+   174	test-unit-one: qa-version
+   175		@test -n "$(SERVICE_NAME_TO_UNIT_TEST)" || { echo "usage: make test-unit-one SERVICE_NAME_TO_UNIT_TEST=<name>"; exit 2; }
+   176		@echo "── unit $(SERVICE_NAME_TO_UNIT_TEST)"
+   177		runner=$$($(SVC) "$(SERVICE_NAME_TO_UNIT_TEST)" unit.service) && dir=$$($(SVC) "$(SERVICE_NAME_TO_UNIT_TEST)" unit.suites_dir) && \
+   178		ini=$$($(SVC) "$(SERVICE_NAME_TO_UNIT_TEST)" unit.pytest_ini 2>/dev/null || echo qa/pytest.ini) && \
+   179		$(COMPOSE) --profile tools run --rm \
+   180		    $$runner python -m pytest -c "$$ini" $$dir $(RANDOM) $(EXTRA_PYTEST_ARGUMENTS)
+   181	
+   182	# Full regression run. Records the green fingerprint only when everything passed.
+   183	# A failure gets one sequential rerun of the failed nodeids (FLAKY above); xdist workers follow the load (LOAD above).
+   184	# Every run that gets this far, red or green, is counted (qa/.state/test-runs.json — the run numbers of flaky.json).
+   185	TEST_RECORD := qa/.state/test-failed.json
+   186	TEST_RERUN  := qa/.state/test-rerun.json
+   187	TEST_FLAKY  := qa/.state/test-flaky.json
+   188	test: stand-restart
+   189		rc=0; { t0=$$(date +%s) && fp=$$($(PY) $(KIT)/tools/fingerprint.py .) && \
+   190		IFS=$$'\t' read -r workers machine <<< "$$($(LOAD) decide)" && echo "test: $$machine" && \
+   191		rm -f $(TEST_RECORD) $(TEST_RERUN) $(TEST_FLAKY) qa/.state/test-rerun-ids.txt && \
+   192		{ $(COMPOSE) --profile tools run --rm --no-deps -e QA_FAILED_FILE=$(TEST_RECORD) qa-runner \
+   193		    python -m pytest -c qa/pytest.ini qa/unit $(UNIT_IGNORE) qa/int -n $$workers $(RANDOM) || \
+   194		  { $(FLAKY) rerun-list $(TEST_RECORD) --out qa/.state/test-rerun-ids.txt && \
+   195		    echo "test: rerunning the failed tests one by one, without xdist" && \
+   196		    { $(COMPOSE) --profile tools run --rm --no-deps -e QA_FAILED_FILE=$(TEST_RERUN) \
+   197		        -e QA_RERUN_FILE=qa/.state/test-rerun-ids.txt qa-runner \
+   198		        python -m pytest -c qa/pytest.ini qa/unit $(UNIT_IGNORE) qa/int -p no:randomly || true; } && \
+   199		    $(FLAKY) judge --first $(TEST_RECORD) --rerun $(TEST_RERUN) --where "make test" --out $(TEST_FLAKY); }; } && \
+   200		( for s in $(UNIT_SVCS); do $(MAKE) --no-print-directory test-unit-one SERVICE_NAME_TO_UNIT_TEST=$$s || exit 1; done ) && \
+   201		$(PY) $(KIT)/tools/state.py green --fingerprint "$$fp" --flaky-file $(TEST_FLAKY) --machine "$$machine" \
+   202		    --seconds "$$(( $$(date +%s) - t0 ))"; } || rc=$$?; \
+   203		$(PY) $(KIT)/tools/state.py test-run || echo "test: the run counter (qa/.state/test-runs.json) was not updated"; \
+   204		exit $$rc
+   205	
+   206	# One or more suites, sequentially, in one pytest — the loop while writing tests: `SUITE_NAMES_TO_RUN="a b"` (kit 3.8). An int
+   207	# suite among them first makes sure the stand runs the source the tree has now (STAND_FP above), once. A green run without
+   208	# EXTRA_PYTEST_ARGUMENTS is recorded in qa/.state/suite-green.json for every suite named: `make verify PROVE_ONLY_THESE_SUITES=…`
+   209	# takes it as the proof of that suite on this tree. A suite that does not exist is an error before anything runs, never a run
+   210	# of everything.
+   211	SUITE_NAMES = $(strip $(SUITE_NAMES_TO_RUN))
+   212	SUITE_DIRS = $$(ls -d $(foreach s,$(SUITE_NAMES),qa/unit/$(s) qa/int/$(s)) 2>/dev/null)
+   213	test-suite: qa-version
+   214		@test -n "$(SUITE_NAMES)" || { echo "usage: make test-suite SUITE_NAMES_TO_RUN='<name> [<name> …]' [EXTRA_PYTEST_ARGUMENTS=\"-k 'c12 or c13'\"]"; exit 2; }
+   215		@for s in $(SUITE_NAMES); do test -n "$$(ls -d qa/unit/$$s qa/int/$$s 2>/dev/null)" || \
+   216		  { echo "test-suite: there is no suite '$$s' — neither qa/unit/$$s nor qa/int/$$s"; exit 2; }; done
+   217		@int=; for s in $(SUITE_NAMES); do if [ -d qa/int/$$s ]; then int=1; fi; done; \
+   218		if [ -n "$$int" ] && ! $(PY) $(KIT)/tools/state.py stand --check --fingerprint "$$($(STAND_FP))"; then \
+   219		  echo "test-suite: the stand was started from other source than the tree has now — restarting it"; \
+   220		  $(MAKE) --no-print-directory stand-restart; fi
+   221		t0=$$(date +%s) && fp=$$($(PY) $(KIT)/tools/fingerprint.py .) && \
+   222		$(PYTEST_ON_STAND) $(SUITE_DIRS) $(RANDOM) $(EXTRA_PYTEST_ARGUMENTS) && \
+   223		$(if $(strip $(EXTRA_PYTEST_ARGUMENTS)),true,secs=$$(( $$(date +%s) - t0 )) && \
+   224		for s in $(SUITE_NAMES); do $(PY) $(KIT)/tools/state.py suite --suite "$$s" --fingerprint "$$fp" --seconds "$$secs" || exit 1; done)
+   225	
+   226	# NOP, proven: break the IMPLEMENTATION, then `make nop TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE=<nodeid>`. Recorded only if the test fails with
+   227	# assertion failures (pytest exit 1) and an implementation file differs from HEAD. Then revert and `make test`.
+   228	# A batch (kit 3.8, D-0022): `TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE="<a> <b>"` with every break made first — one start of the
+   229	# stand, one pytest, a verdict per test (nop.py verdict); one test not proven and nothing is recorded. A test of the batch may
+   230	# fail on the break meant for another: when the breaks may touch each other's tests, run them one by one.
+   231	# kit 3.0: NOP is for what mutation cannot see — migrations (CHECK, unique), int-only paths, decorated functions and
+   232	# @property (mutmut 3.8 does not mutate them); it is a rule, not a verify step. An int NOP restarts the services that run
+   233	# the code changed since the last start it made (kit 3.3, D-0013: nop.py restart-services over qa/.state/nop-stand.json) —
+   234	# the whole stand whenever that cannot be told. The record is removed before the start and written after it: a start that
+   235	# failed leaves no record, so the next NOP restarts everything. When the
+   236	# break is a file of gate.migration_paths (kit 3.0.2) the stand database is rebuilt instead (stand-reset): a restart runs
+   237	# `alembic upgrade head` on a database already standing on head, which applies nothing — the test would meet the unbroken
+   238	# schema. nop.py needs-reset prints `reset` or `restart`; a failure of the tool stops the target (-e), it never means `restart`.
+   239	NOP_STAND := qa/.state/nop-stand.json
+   240	NOP_TESTS = $(strip $(TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE))
+   241	NOP_INT = int=$$(printf '%s\n' $(NOP_TESTS) | grep '^qa/int/' || true)
+   242	nop: qa-version
+   243		@test -n "$(NOP_TESTS)" || { echo "usage: make nop TESTS_THAT_MUST_FAIL_ON_BROKEN_CODE='<nodeid> [<nodeid> …]'   (break the implementation first)"; exit 2; }
+   244		$(PY) $(KIT)/tools/nop.py snapshot qa/.state/nop-files.json
+   245		$(NOP_INT); if [ -n "$$int" ]; then \
+   246		  act=$$($(PY) $(KIT)/tools/nop.py needs-reset qa/.state/nop-files.json); \
+   247		  if [ "$$act" != reset ]; then act=$$($(PY) $(KIT)/tools/nop.py restart-services --stand $(NOP_STAND) \
+   248		    --files qa/.state/nop-files.json --restart "$(STAND_RESTART)"); fi; \
+   249		  rm -f $(NOP_STAND); \
+   250		  if [ "$$act" = reset ]; then $(MAKE) --no-print-directory stand-reset; \
+   251		  elif [ "$$act" = ALL ]; then $(MAKE) --no-print-directory stand-restart; \
+   252		  else $(MAKE) --no-print-directory stand-restart-some SERVICES_TO_RESTART="$$act"; fi; \
+   253		  $(PY) $(KIT)/tools/nop.py record-stand --stand $(NOP_STAND) --files qa/.state/nop-files.json; \
+   254		fi
+   255		rm -f qa/.state/nop-junit.xml
+   256		$(PYTEST_ON_STAND) $(NOP_TESTS) -p no:randomly -q --junit-xml=qa/.state/nop-junit.xml $(EXTRA_PYTEST_ARGUMENTS) || true
+   257		$(PY) $(KIT)/tools/nop.py verdict qa/.state/nop-junit.xml $(NOP_TESTS)
+   258		for t in $(NOP_TESTS); do $(PY) $(KIT)/tools/state.py nop --nodeid "$$t" --files qa/.state/nop-files.json \
+   259		  $(if $(word 2,$(NOP_TESTS)),--batch "$(NOP_TESTS)") || exit 1; done
+   260		@echo "nop recorded: $(NOP_TESTS) failed on the broken implementation."
+   261		@act=restart; $(NOP_INT); if [ -n "$$int" ]; then act=$$($(PY) $(KIT)/tools/nop.py needs-reset qa/.state/nop-files.json); fi; \
+   262		if [ "$$act" = reset ]; then \
+   263		  echo "Now: revert the breaks, then make stand-reset — the stand database was built from the broken migration; a restart would not rebuild it."; \
+   264		else \
+   265		  echo "Now: revert the breaks. The stand still runs the broken copy; the next make test-suite / make test restarts it."; \
+   266		fi
+   267	
+   268	# Red before the code (kit 3.6, D-0090): `make red-record NEW_TESTS_TO_RECORD_AS_RED='<nodeids or files of the new tests>' [TASK_SLUG_FOR_RED_RECORD=<slug>]` runs exactly
+   269	# those tests on the UNCHANGED implementation and writes qa/.state/red.json — only when the implementation is clean (no file of
+   270	# gate.watch_paths outside qa/ differs from HEAD) and every selected test FAILED in its body (a pass checks nothing yet; an error
+   271	# in a fixture, an import or the stand, and a skip, are not a red). `make red-check` after the code reruns the test files of
+   272	# the record and demands every recorded test green, the files byte for byte as recorded, the implementation moved; `make verify`
+   273	# offers it when qa/.state/red.json is valid (gate.red). An int test needs the stand started from the tree it runs against:
+   274	# the same freshness rule as test-suite. Tests of a service with its own unit runner (`unit:` in the contract) are not run here.
+   275	RED_JUNIT := qa/.state/red-junit.xml
+   276	RED_STAND = if [ -n "$$int" ] && ! $(PY) $(KIT)/tools/state.py stand --check --fingerprint "$$($(STAND_FP))"; then \
+   277		  echo "red: the stand was started from other source than the tree has now — restarting it"; \
+   278		  $(MAKE) --no-print-directory stand-restart; fi
+   279	red-record: qa-version
+   280		@test -n "$(NEW_TESTS_TO_RECORD_AS_RED)" || { echo "usage: make red-record NEW_TESTS_TO_RECORD_AS_RED='<nodeids or files of the new tests>' [TASK_SLUG_FOR_RED_RECORD=<slug>]"; exit 2; }
+   281		$(PY) $(KIT)/tools/red.py clean
+   282		@int=$$(printf '%s\n' $(NEW_TESTS_TO_RECORD_AS_RED) | grep '^qa/int/' || true); $(RED_STAND)
+   283		rm -f $(RED_JUNIT)
+   284		$(PYTEST_ON_STAND) $(NEW_TESTS_TO_RECORD_AS_RED) -p no:randomly -q --junit-xml=$(RED_JUNIT) $(EXTRA_PYTEST_ARGUMENTS) || true
+   285		$(PY) $(KIT)/tools/red.py record --junit $(RED_JUNIT) --tests "$(NEW_TESTS_TO_RECORD_AS_RED)" --task "$(TASK_SLUG_FOR_RED_RECORD)"
+   286		@echo "Now: commit the tests, then write the code; the tests are not edited from here (make red-check proves it)."
+   287	
+   288	red-check: qa-version
+   289		@test -f qa/.state/red.json || { echo "red-check: no qa/.state/red.json — nothing to check (a post-hoc task has no red record)"; exit 2; }
+   290		$(PY) $(KIT)/tools/red.py check
+   291		@files=$$($(PY) $(KIT)/tools/red.py files) && int=$$(printf '%s\n' $$files | grep '^qa/int/' || true) && $(RED_STAND) && \
+   292		rm -f $(RED_JUNIT) && \
+   293		{ $(PYTEST_ON_STAND) $$files -p no:randomly -q --junit-xml=$(RED_JUNIT) $(EXTRA_PYTEST_ARGUMENTS) || true; } && \
+   294		$(PY) $(KIT)/tools/red.py check --junit $(RED_JUNIT)
+   295	
+   296	# Schemathesis against the stand schema, service by service — then one summary. kit 3.0 (owner, 2026-11-04): only what the
+   297	# contract changed. fuzz-one compares the service's schema with the snapshot of its last green fuzz (kit/tools/fuzz_scope.py):
+   298	# the same schema — the service is skipped; changed or new operations (a shared component reaches every operation that uses
+   299	# it; a consumer brings its producer by links) — only they run (`--include-name 'METHOD /path'`); no snapshot — the whole
+   300	# service; no operation in the schema (fetch_schema exit 3) — skipped while no green fuzz saw one, red when the snapshot
+   301	# had operations (they all disappeared; FUZZ_EVERY_OPERATION=yes forgets the snapshot). FUZZ_EVERY_OPERATION=yes fuzzes every operation anyway. A green verdict replaces the snapshot; a red one keeps it, so the same
+   302	# operations are asked again. One service: make fuzz SERVICE_NAME_TO_FUZZ=qa-chat.
+   303	# The verdict, not Schemathesis, decides the exit code: findings listed with a reason in the project's `fuzz.exclusions`
+   304	# are accepted, anything else fails the target (kit/tools/fuzz_verdict.py; stale is judged on the operations that ran).
+   305	# fuzz writes into the stand's database (DELETE and PUT with an admin token — <project-20>, 2026-10-16: seeded roles), so
+   306	# after the last service that ran, `make fuzz` recreates it with `make stand-reset` (no dirty mark since kit 3.0). Not
+   307	# cleaned: Redis and NATS. Narrow further with EXTRA_SCHEMATHESIS_ARGUMENTS (the snapshot is then not replaced); a literal `$` is written `$$`.
+   308	# The schema is fetched first and handed to Schemathesis as a file: its own loader waits 10 s hard, and a schema built
+   309	# per request (a framework that builds it per request) does not always fit. Fetch timeout — openapi.schema_load_timeout_sec.
+   310	FUZZ_RAN := qa/.state/fuzz/.ran
+   311	fuzz: qa-version
+   312		@svcs="$(if $(SERVICE_NAME_TO_FUZZ),$(SERVICE_NAME_TO_FUZZ),$(FUZZ_SVCS))" && \
+   313		test -n "$$svcs" || { echo "fuzz: no service in stand.services[] has an OpenAPI schema (openapi_path)"; exit 2; }
+   314		$(COMPOSE) --profile tools build qa-fuzz
+   315		@mkdir -p qa/.state/fuzz && rm -f $(FUZZ_RAN); failed=""; for s in $(if $(SERVICE_NAME_TO_FUZZ),$(SERVICE_NAME_TO_FUZZ),$(FUZZ_SVCS)); do \
+   316		  $(MAKE) --no-print-directory fuzz-one SERVICE_NAME_TO_FUZZ=$$s || failed="$$failed $$s"; done; \
+   317		echo "── fuzz summary"; \
+   318		for s in $(if $(SERVICE_NAME_TO_FUZZ),$(SERVICE_NAME_TO_FUZZ),$(FUZZ_SVCS)); do \
+   319		  if [ -f qa/.state/fuzz/$$s/skipped ]; then why=$$(cat qa/.state/fuzz/$$s/skipped); \
+   320		    echo "  $$s: skipped — $${why:-the contract did not change since its last green fuzz}"; continue; fi; \
+   321		  $(PY) $(KIT)/tools/fuzz_verdict.py qa/.state/fuzz/$$s --exclusions "$$($(SVC) "$$s" fuzz.exclusions 2>/dev/null \
+   322		    || echo qa/fuzz/exclusions.yml)" --service "$$s" --operations qa/.state/fuzz/$$s/ops.txt --summary || true; done; \
+   323		if [ -f $(FUZZ_RAN) ]; then echo "fuzz: recreating the qa database the run wrote into (make stand-reset)"; \
+   324		  rm -f $(FUZZ_RAN); $(MAKE) --no-print-directory stand-reset || failed="$$failed stand-reset"; fi; \
+   325		test -z "$$failed" || { echo "fuzz: red for$$failed"; exit 1; }
+   326	
+   327	# One service. Its port, schema path and token command come from its contract entry (project defaults when absent).
+   328	# Called by `make fuzz` — alone it leaves the stand's database as the run left it.
+   329	fuzz-one: qa-version
+   330		@test -n "$(SERVICE_NAME_TO_FUZZ)" || { echo "usage: make fuzz-one SERVICE_NAME_TO_FUZZ=<name>"; exit 2; }
+   331		@echo "── fuzz $(SERVICE_NAME_TO_FUZZ)"
+   332		dir=qa/.state/fuzz/$(SERVICE_NAME_TO_FUZZ) && mkdir -p $$dir && rm -f $$dir/skipped $$dir/json-*.json && \
+   333		port=$$($(SVC) "$(SERVICE_NAME_TO_FUZZ)" container_port) && schema=$$($(SVC) "$(SERVICE_NAME_TO_FUZZ)" openapi_path) && \
+   334		token_cmd=$$($(SVC) "$(SERVICE_NAME_TO_FUZZ)" fuzz.token_cmd 2>/dev/null || echo "$(TOKEN_CMD)") && \
+   335		{ test -n "$$token_cmd" || { echo "fuzz-one: no token command — set TOKEN_CMD in qa/stand/stand.mk or fuzz.token_cmd of the service"; exit 2; }; } && \
+   336		{ $(COMPOSE) --profile tools run --rm -T --no-deps qa-runner python $(KIT_IN)/tools/fetch_schema.py \
+   337		    "http://$(SERVICE_NAME_TO_FUZZ):$$port$$schema" $$dir/schema.json || [ $$? -eq 3 ]; } && \
+   338		rc=0; $(if $(FUZZ_EVERY_OPERATION),rm -f $$dir/fuzzed-schema.json;,) $(PY) $(KIT)/tools/fuzz_scope.py ops --schema $$dir/schema.json \
+   339		    --snapshot $$dir/fuzzed-schema.json --out $$dir/ops.txt --skipped $$dir/skipped || rc=$$?; \
+   340		if [ $$rc -eq 3 ]; then exit 0; fi; \
+   341		if [ $$rc -ne 0 ] && [ $$rc -ne 4 ]; then exit $$rc; fi; \
+   342		scope=(); while IFS= read -r op; do [ -n "$$op" ] && scope+=(--include-name "$$op"); done < $$dir/ops.txt; \
+   343		$(if $(FUZZ_SEED_CMD),$(COMPOSE) --profile tools run --rm -T --no-deps qa-runner $(FUZZ_SEED_CMD) &&,) \
+   344		token=$$($(COMPOSE) --profile tools run --rm -T qa-runner $$token_cmd 2>/dev/null | tail -n 1) && \
+   345		test -n "$$token" && \
+   346		touch $(FUZZ_RAN) && \
+   347		{ $(COMPOSE) --profile tools run --rm -T qa-fuzz --config-file qa/fuzz/schemathesis.toml run \
+   348		    $$dir/schema.json \
+   349		    --url "http://$(SERVICE_NAME_TO_FUZZ):$$port" \
+   350		    -H "Authorization: Bearer $$token" \
+   351		    --report junit,json --report-dir $$dir "$${scope[@]}" $(EXTRA_SCHEMATHESIS_ARGUMENTS) || true; } && \
+   352		excl=$$($(SVC) "$(SERVICE_NAME_TO_FUZZ)" fuzz.exclusions 2>/dev/null || echo qa/fuzz/exclusions.yml) && \
+   353		$(PY) $(KIT)/tools/fuzz_verdict.py $$dir --exclusions "$$excl" --service "$(SERVICE_NAME_TO_FUZZ)" \
+   354		    $$([ -s $$dir/ops.txt ] && echo --operations $$dir/ops.txt) && \
+   355		$(if $(EXTRA_SCHEMATHESIS_ARGUMENTS),echo "fuzz: EXTRA_SCHEMATHESIS_ARGUMENTS narrowed the run — the snapshot is not replaced",cp $$dir/schema.json $$dir/fuzzed-schema.json)
+   356	
+   357	# Mutation run of one module or of a batch (MODULES_TO_MUTATE="<path> <path>", commas work too), in the runner that
+   358	# owns it: the shared one, or the service's own when the module lies under its `unit.module_root` (MUTATE_IN_RUNNER_OF_SERVICE=<name>
+   359	# overrides the choice). A batch is split by runner first — one image, one --suites, one --pytest-ini per mutate.py run —
+   360	# and every group is ONE mutmut baseline (kit 2.15); a group of one module is the old single run.
+   361	# The report is recorded under the module's key (keys.py module-key, taken on the host before the run: the module, the tests
+   362	# that kill its mutants — the `suites` of its mutation.targets entry, or all of qa/unit — and the global inputs); `make verify`
+   363	# reads it fresh until one of those changes.
+   364	# Kit 3.1: by default only the mutants of the functions the branch touched run (keys.py changed-functions, against the
+   365	# merge-base of runner.base_branch; `*` — a module new to the branch, all of it) and the report says which (`scope`);
+   366	# verify takes it while it covers the functions touched then. No function touched / no mutant in them — a report of total 0,
+   367	# PASS by the NOP rule. MUTATE_WHOLE_MODULE=yes — the whole module, as before 3.1 (a report without `scope`).
+   368	# Kit 3.2 (D-0008): the stand's Redis (stand.redis.url_env) is flushed before the first group — a leftover of the last
+   369	# run must not reach the baseline — and after the last, so the next verify does not read what the mutants wrote. The exit
+   370	# code stays mutate's.
+   371	UNIT_SERVICE_FOR = $(CONTRACT) unit-service-for
+   372	mutate: qa-version
+   373		@$(INHIBIT_SH); \
+   374		mods=$$(printf '%s' "$(MODULES_TO_MUTATE)" | tr ',' ' ' | xargs); \
+   375		test -n "$$mods" || { echo "usage: make mutate MODULES_TO_MUTATE=\"<path> <path>\" [MUTATE_WHOLE_MODULE=yes] [MUTATE_IN_RUNNER_OF_SERVICE=<name>]"; exit 2; }; \
+   376		declare -A group; order=(); \
+   377		for m in $$mods; do \
+   378		  svc="$(MUTATE_IN_RUNNER_OF_SERVICE)"; test -n "$$svc" || svc=$$($(UNIT_SERVICE_FOR) "$$m"); key="$${svc:-.}"; \
+   379		  [ -n "$${group[$$key]+x}" ] || order+=("$$key"); group[$$key]="$${group[$$key]:-} $$m"; \
+   380		done; \
+   381		$(TOOL)/stand_db.py flush-redis || exit $$?; \
+   382		rc=0; \
+   383		for key in "$${order[@]}"; do \
+   384		  list="$${group[$$key]# }"; keyargs=""; for m in $$list; do keyargs="$$keyargs --key $$m=$$($(KEYS) module-key $$m)"; done; \
+   385		  if [ -z "$(MUTATE_WHOLE_MODULE)" ]; then for m in $$list; do \
+   386		    fns=$$($(KEYS) changed-functions $$m) || { echo "mutate: keys.py changed-functions $$m failed — MUTATE_WHOLE_MODULE=yes measures it whole"; exit 2; }; \
+   387		    keyargs="$$keyargs --functions $$m=$$fns"; done; fi; \
+   388		  if [ "$$key" = . ]; then $(RUN) python qa/kit/tools/mutate.py $$list $$keyargs || rc=$$?; \
+   389		  else \
+   390		    runner=$$($(SVC) "$$key" unit.service); dir=$$($(SVC) "$$key" unit.suites_dir); \
+   391		    ini=$$($(SVC) "$$key" unit.pytest_ini 2>/dev/null || echo qa/pytest.ini); \
+   392		    echo "── mutate $$list in the $$key runner ($$dir)"; \
+   393		    $(COMPOSE) --profile tools run --rm $$runner python qa/kit/tools/mutate.py $$list \
+   394		      --suites "$$dir" --pytest-ini "$$ini" $$keyargs || rc=$$?; \
+   395		  fi; \
+   396		done; \
+   397		$(TOOL)/stand_db.py flush-redis || echo "mutate: the stand's Redis is left dirty — make stand-reset"; \
+   398		exit $$rc
+   399	
+   400	# Migrations on data: base branch schema → seed → working tree migrations → rows survived (contract `migrations`).
+   401	# Stand must be up (make stand-up). Another base: make migrate-check MIGRATE_FROM_GIT_REF=<ref>.
+   402	migrate-check: qa-version
+   403		fp=$$($(PY) $(KIT)/tools/fingerprint.py . --paths $(shell $(CONTRACT) gate.migration_paths | tr -d "[],'" )) && \
+   404		key=$$($(KEYS) migrate-key --base "$(or $(MIGRATE_FROM_GIT_REF),$(BASE))") && \
+   405		$(PY) $(KIT)/tools/migrate_check.py run --base "$(or $(MIGRATE_FROM_GIT_REF),$(BASE))" --compose "$(COMPOSE)" && \
+   406		$(PY) $(KIT)/tools/state.py migrate --fingerprint "$$fp" --key "$$key"
+   407	
+   408	kit-selftest:
+   409		$(COMPOSE) --profile tools run --rm --no-deps qa-runner python -m pytest -c qa/pytest.ini qa/kit/selftest -p no:randomly -q
+   410	
+   411	qa-state:
+   412		$(PY) $(KIT)/tools/state.py show
+   413	
+   414	# One command that closes a task: runs whatever evidence is still missing (full run, mutation of touched targets,
+   415	# migrations on data) and writes qa/.state/verify.{json,md}.
+   416	# Re-running is cheap — a step whose evidence is fresh for the current tree is skipped (the full run on the fingerprint,
+   417	# mutate and migrate-check on their keys).
+   418	# Quiet by design (kit 2.10): each step's full output goes to qa/.state/verify-steps/<step>.log (overwritten); the console
+   419	# gets a line when a step starts, a PASS/FAIL line with seconds, the last 60 log lines of a failed step, and the report.
+   420	# A failed step does not stop the run (kit 2.14): verify.{json,md} are rewritten at once with the FAIL (the report of the
+   421	# previous run is removed when this one begins), every step that does not need the failed one still runs (the full
+   422	# run waits for mutate), and the next `make verify` repeats only what is still missing.
+   423	verify: qa-version
+   424		@$(INHIBIT_SH); \
+   425		mkdir -p qa/.state/verify-steps; $(PY) $(KIT)/tools/verify.py begin; done=""; failed=""; for i in $$(seq 1 40); do \
+   426		  step=$$($(PY) $(KIT)/tools/verify.py next --done "$$done" --failed "$$failed") || exit $$?; \
+   427		  test -n "$$step" || break; \
+   428		  safe=$$(printf '%s' "$$step" | tr -c 'A-Za-z0-9._-' '_'); \
+   429		  [ $${#safe} -le 120 ] || safe="$${safe:0:100}_$$(printf '%s' "$$step" | cksum | cut -d' ' -f1)"; \
+   430		  log="qa/.state/verify-steps/$$safe.log"; \
+   431		  echo "── verify: make $$step  (log: $$log)"; t0=$$(date +%s); \
+   432		  rc=0; $(MAKE) --no-print-directory $$step >"$$log" 2>&1 || rc=$$?; dt=$$(( $$(date +%s) - t0 )); \
+   433		  if [ $$rc -ne 0 ]; then echo "── FAIL  make $$step  ($${dt}s, exit $$rc) — last 60 lines:"; \
+   434		    tail -n 60 "$$log"; echo "full log: $$log — the run goes on with the steps that do not need it"; \
+   435		    $(PY) $(KIT)/tools/verify.py fail --step "$$step" --rc "$$rc" --seconds "$$dt" --log "$$log"; \
+   436		    failed="$$failed;$$step"; continue; fi; \
+   437		  grep -h '^FLAKY ' "$$log" || true; \
+   438		  echo "── PASS  make $$step  ($${dt}s)"; \
+   439		  $(PY) $(KIT)/tools/verify.py pass --step "$$step" --seconds "$$dt" --log "$$log" || \
+   440		    echo "verify: the time of make $$step was not recorded"; \
+   441		  done="$$done;$$step"; done; \
+   442		$(PY) $(KIT)/tools/verify.py report
