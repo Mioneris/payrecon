@@ -269,12 +269,14 @@ curl -s -X POST -H "Authorization: Bearer sk_test_payrecon_dev" localhost:8001/a
 ## Остановка и сброс
 
 ```bash
-docker compose down            # контейнеры и сеть; тома pgdata и natsdata остаются
-docker compose down -v         # то же и тома: данные обеих схем и очереди задач удаляются
+docker compose --profile acceptance down      # контейнеры и сеть; тома pgdata и natsdata остаются
+docker compose --profile acceptance down -v   # то же и тома: данные обеих схем и очереди задач удаляются
 docker compose up -d --build --wait
 docker compose restart shop-api
 ```
 
+- `--profile acceptance` нужен и при остановке: без него `docker compose down` не трогает `paymock-api-short-ttl`, который
+  поднимает приёмка, и сеть стенда остаётся занятой. Если приёмку не запускали, флаг ничего не меняет.
 - `restart shop-api` токены покупателей не обесценивает: ключ подписи общий для всех воркеров и задан окружением
   (`DEMO_AUTH_SIGNING_SEED`, D-0043). Прежние токены отвечают 401 `token_invalid` только после смены этого ключа —
   клиент входит заново.
