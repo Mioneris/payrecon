@@ -104,6 +104,17 @@ def redeliver(paymock: httpx.Client, merchant_headers: dict[str, str], event_id:
     return ok(paymock.post(f"/v1/events/{event_id}/redeliver", headers=merchant_headers), 202)
 
 
+def wait_manual_delivery(
+    paymock: httpx.Client, merchant_headers: dict[str, str], payment_id: str, timeout_s: float
+) -> list[dict]:
+    """The manual deliveries of the payment once the newest of them is no longer ``scheduled``."""
+    return wait_until(
+        lambda: [d for d in deliveries(paymock, merchant_headers, payment_id) if d["trigger"] == "manual"],
+        lambda items: bool(items) and items[0]["status"] != "scheduled",
+        timeout_s,
+    )
+
+
 def find_event(paymock: httpx.Client, merchant_headers: dict[str, str], event_id: str) -> dict:
     """The event as the operator's feed has it, searched from the end: a run's events are among the newest."""
     total = ok(paymock.get("/v1/events", headers=merchant_headers, params={"limit": 1, "offset": 0}))["total"]

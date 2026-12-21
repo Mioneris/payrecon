@@ -86,13 +86,7 @@ def test_repeated_webhook_of_a_credited_top_up_changes_nothing(
     (auto,) = flows.deliveries(paymock, merchant_headers, top_up["payment_id"])
 
     flows.redeliver(paymock, merchant_headers, auto["event_id"])
-    manual = flows.wait_until(
-        lambda: [
-            d for d in flows.deliveries(paymock, merchant_headers, top_up["payment_id"]) if d["trigger"] == "manual"
-        ],
-        lambda items: bool(items) and items[0]["status"] != "scheduled",
-        CREDIT_WAIT_S,
-    )
+    manual = flows.wait_manual_delivery(paymock, merchant_headers, top_up["payment_id"], CREDIT_WAIT_S)
     replayed = flows.signed_replay(shop, webhook_secret, flows.find_event(paymock, merchant_headers, auto["event_id"]))
 
     assert [(d["status"], d["response_code"]) for d in manual] == [("delivered", 200)]
