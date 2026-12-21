@@ -56,3 +56,6 @@ Thumbs.db
 CLAUDE.md
 AGENTS.md
 docker-compose.local.yml
+
+# Schemathesis cache of the local qa/ fuzzing
+.schemathesis/
