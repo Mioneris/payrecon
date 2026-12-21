@@ -20,7 +20,7 @@ tests/acceptance/run.sh load     # нагрузка лесенкой 10/50/150/1
 ```bash
 docker compose up -d --build --wait                               # postgres, nats, миграции, API, воркеры и планировщики shop и paymock, фронт; ждёт healthcheck
 docker compose --profile acceptance run --rm --build acceptance   # прогон: pytest -v, код возврата — итог
-docker compose down                                               # -v — заодно стереть данные стенда
+docker compose --profile acceptance down                          # с профилем, иначе останется paymock-api-short-ttl; -v — заодно стереть данные стенда
 ```
 
 - Сервис `acceptance` стоит в профиле `acceptance`, поэтому обычный `docker compose up` его не запускает. Вместе с ним

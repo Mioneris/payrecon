@@ -628,7 +628,7 @@ docker compose up -d --build --wait   # postgres 18, nats, migrate-shop и migra
 curl localhost:8000/api/shop/ready
 curl localhost:8001/api/paymock/ready
 curl -I localhost:8080/               # SPA; тот же API — localhost:8080/api/shop/ready и /api/paymock/ready
-docker compose down                   # тома pgdata и natsdata остаются; -v удаляет данные
+docker compose --profile acceptance down   # с профилем, иначе останется paymock-api-short-ttl приёмки; тома pgdata и natsdata остаются, -v удаляет данные
 ```
 
 `.env` не нужен: у переменных есть значения по умолчанию прямо в `docker-compose.yml`, а `.env.example` перечисляет

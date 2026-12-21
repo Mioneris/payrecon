@@ -22,7 +22,7 @@ tests/acceptance/run.sh load     # нагрузка лесенкой (§ «На�
 docker compose up -d --build --wait                               # postgres, nats, миграции, оба API
 docker compose --profile acceptance run --rm --build acceptance   # сценарии; код возврата — итог
 docker compose --profile load run --rm --build load               # лесенка нагрузки без замеров хоста
-docker compose down                                               # -v — заодно стереть данные стенда
+docker compose --profile acceptance down                          # с профилем, иначе останется paymock-api-short-ttl; -v — заодно стереть данные стенда
 ```
 
 - `--build` нужен после правки `tests/acceptance/requirements.txt` или `Dockerfile`. Тесты монтируются томом, их

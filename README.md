@@ -92,9 +92,12 @@ PostgreSQL: какой тест, что он ловит и чем это под�
 ### Остановка
 
 ```bash
-docker compose down      # остановить, данные сохранятся
-docker compose down -v   # остановить и стереть данные (тома PostgreSQL и NATS)
+docker compose --profile acceptance down      # остановить, данные сохранятся
+docker compose --profile acceptance down -v   # остановить и стереть данные (тома PostgreSQL и NATS)
 ```
+
+`--profile acceptance` нужен и при остановке: без него `docker compose down` не трогает `paymock-api-short-ttl`, который
+поднимает приёмка, и сеть стенда остаётся занятой. Если приёмку не запускали, флаг ничего не меняет.
 
 ### Если что-то сломалось
 
