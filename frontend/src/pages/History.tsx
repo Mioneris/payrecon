@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, type ReactNode } from 'react'
 import { Link, useSearchParams } from 'react-router'
 
-import { errorText } from '../api/errors'
 import {
   CreditedVia,
   LedgerEntryKind,
@@ -15,6 +14,7 @@ import {
 } from '../api/shop'
 import { useRequiredSession, useSession } from '../auth/useSession'
 import { Pager } from '../components/Pager'
+import { usePage, type Loaded } from '../components/usePage'
 import { formatMoney } from '../money'
 
 const PAGE_LIMIT = 20
@@ -26,8 +26,6 @@ const HistoryView = {
 } as const
 
 type HistoryViewValue = (typeof HistoryView)[keyof typeof HistoryView]
-
-type Loaded<T> = { status: 'loading' } | { status: 'error'; message: string } | { status: 'ready'; page: T }
 
 const dateFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' })
 
@@ -80,11 +78,10 @@ export function History() {
         </button>
       </nav>
 
-      {/* key: a fresh list (and its "loading") on every view or page switch. */}
       {view === HistoryView.LEDGER ? (
-        <LedgerList key={`ledger-${offset}`} offset={offset} onPage={(next) => show(HistoryView.LEDGER, next)} />
+        <LedgerList offset={offset} onPage={(next) => show(HistoryView.LEDGER, next)} />
       ) : (
-        <TopUpList key={`top-ups-${offset}`} offset={offset} onPage={(next) => show(HistoryView.TOP_UPS, next)} />
+        <TopUpList offset={offset} onPage={(next) => show(HistoryView.TOP_UPS, next)} />
       )}
     </section>
   )
@@ -92,40 +89,16 @@ export function History() {
 
 type ListProps = { offset: number; onPage: (offset: number) => void }
 
-// Loads one page of a list; `load` comes from useCallback, so a new page or token reloads it. `retry` after an error.
-function usePage<T>(load: () => Promise<T>): [Loaded<T>, () => void] {
-  const [state, setState] = useState<Loaded<T>>({ status: 'loading' })
-  const [reload, setReload] = useState(0)
-
-  useEffect(() => {
-    let ignore = false
-    load().then(
-      (page) => !ignore && setState({ status: 'ready', page }),
-      (error: unknown) => !ignore && setState({ status: 'error', message: errorText(error) }),
-    )
-    return () => {
-      ignore = true
-    }
-  }, [load, reload])
-
-  function retry() {
-    setState({ status: 'loading' })
-    setReload((n) => n + 1)
-  }
-
-  return [state, retry]
-}
-
 function LedgerList({ offset, onPage }: ListProps) {
   const { token } = useRequiredSession()
   const { account } = useSession()
   const load = useCallback(() => listLedger(token, { limit: PAGE_LIMIT, offset }), [token, offset])
-  const [ledger, retry] = usePage<LedgerEntryPage>(load)
+  const { state: ledger, reload } = usePage<LedgerEntryPage>(load)
 
   return (
     <ListFrame
       state={ledger}
-      retry={retry}
+      retry={reload}
       loadingText="Загружаем историю…"
       emptyText={
         offset === 0
@@ -166,12 +139,12 @@ function LedgerList({ offset, onPage }: ListProps) {
 function TopUpList({ offset, onPage }: ListProps) {
   const { token } = useRequiredSession()
   const load = useCallback(() => listTopUps(token, { limit: PAGE_LIMIT, offset }), [token, offset])
-  const [topUps, retry] = usePage<TopUpPage>(load)
+  const { state: topUps, reload } = usePage<TopUpPage>(load)
 
   return (
     <ListFrame
       state={topUps}
-      retry={retry}
+      retry={reload}
       loadingText="Загружаем пополнения…"
       emptyText={offset === 0 ? 'Пополнений пока нет — пополните баланс на странице «Пополнение».' : 'На этой странице пусто.'}
       offset={offset}
