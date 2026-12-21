@@ -5,8 +5,8 @@
 
 Команды — из корня репозитория (там `docker-compose.yml`), значения — dev-умолчания compose; порты хоста — `8000` shop,
 `8001` paymock, `8080` SPA, `8222` мониторинг NATS. Если стенд поднят со своими `PUBLISH_*_PORT` или другим `POSTGRES_USER` /
-`POSTGRES_DB`, подставьте свои. Страница `/top-up` в образе `frontend` пополнение через магазин не создаёт
-([architecture.md](architecture.md) § «Потоки»): пополнение проходят по HTTP API, ручки — [web/web-shop-top-ups.md](web/web-shop-top-ups.md).
+`POSTGRES_DB`, подставьте свои. Сценарий в интерфейсе — [frontend.md](frontend.md#демо-сценарии); те же шаги по HTTP API — ручки
+[web/web-shop-top-ups.md](web/web-shop-top-ups.md) и § «Панели» ниже.
 
 ## Первые 5 минут
 
@@ -230,7 +230,9 @@ WHERE run_id = (SELECT id FROM shop.reconciliation_runs ORDER BY started_at DESC
 
 ## Панели
 
-Экранов панелей в SPA этого образа нет: ручки вызываются с хоста напрямую, ключ — в `Authorization: Bearer`. Значения ниже —
+В интерфейсе панели — `http://localhost:8080/panel/reconciliation` и `/panel/faults`: ключ ставит прокси nginx
+`frontend` (D-0040), ответ `401 api_key_*` панели значит, что ключ у `frontend` не совпал с ключом API. Ниже — те же ручки
+с хоста напрямую, ключ — в `Authorization: Bearer`. Значения ниже —
 dev-умолчания compose, не секреты. Контракты — [web/web-shop-reconciliation-panel.md](web/web-shop-reconciliation-panel.md) и
 [web/web-paymock-fault-panel.md](web/web-paymock-fault-panel.md).
 

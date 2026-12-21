@@ -8,7 +8,7 @@
 
 Два сервиса в одном репозитории: `shop` — магазин с балансом покупателя, `paymock` — мок платёжного оператора. Браузер
 ходит на один адрес — nginx контейнера `frontend` (:8080): он отдаёт SPA и проксирует `/api/shop/` в `shop-api` и
-`/api/paymock/` в `paymock-api`. Сервисы общаются по HTTP: магазин создаёт платежи и читает ленту событий оператора,
+`/api/paymock/` в `paymock-api`, а ручки панелей под `/panel/api/` — туда же, подставляя серверный ключ (D-0040). Сервисы общаются по HTTP: магазин создаёт платежи и читает ленту событий оператора,
 оператор присылает магазину подписанные вебхуки. NATS нужен только фоновым ролям (очереди задач Taskiq), PostgreSQL один —
 у каждого сервиса своя схема.
 
@@ -40,6 +40,8 @@ flowchart LR
     browser -->|"HTTP :8080"| frontend
     frontend -->|"/api/shop/"| shop_api
     frontend -->|"/api/paymock/"| paymock_api
+    frontend -.->|"/panel/api/ + ключ панели"| shop_api
+    frontend -.->|"/panel/api/ + ключ магазина"| paymock_api
 
     shop_api -->|"POST /payments<br/>GET /payments/id"| paymock_api
     paymock_worker -->|"POST /webhooks/operator<br/>подпись Paymock-Signature"| shop_api
@@ -214,14 +216,12 @@ erDiagram
 Пополнение от создания до проводки. Сплошная линия — основной путь через вебхук; ветка `alt` — вебхук потерян, баланс
 доводит сверка. Имена ручек и полей — из § «shop» и § «paymock» ниже.
 
-В собранном образе `frontend` страница `/top-up` не создаёт пополнение через магазин: кнопка создания платежа выключена,
-а `npm run dev` создаёт платёж у оператора напрямую, мимо `shop` ([frontend.md](frontend.md)). Поэтому поток ниже идёт по
-HTTP API: «клиент» — это SPA или `curl` с токеном покупателя.
+Клиент — страница `/top-up` SPA ([frontend.md](frontend.md#пополнение)) или любой HTTP-клиент с токеном покупателя.
 
 ```mermaid
 sequenceDiagram
     autonumber
-    actor C as Клиент
+    actor C as Клиент (SPA)
     participant S as shop-api
     participant P as paymock-api
     participant PW as paymock-worker
