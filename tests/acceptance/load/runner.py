@@ -170,7 +170,7 @@ async def burst(level: Level, target: Target, duration_s: float) -> float:
     level.operations.extend(Operation(**operation) for operation in result["operations"] or [])
     by_id = {customer.id: customer for customer in level.customers}
     for customer_id, top_up_ids in (result["confirmed"] or {}).items():
-        by_id[customer_id].confirmed.extend(top_up_ids)
+        by_id[customer_id].confirmed.extend(top_up_ids or [])  # Go encodes an empty list as null
     level.window_s = result["wall_s"]
     return result["cpu_s"] / result["wall_s"] if result["wall_s"] > 0 else 0.0
 

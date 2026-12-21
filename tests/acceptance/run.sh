@@ -51,7 +51,7 @@ sample_cpu() {
 sample_db() {
     while :; do
         psql -At -F ';' -c "SELECT to_char(now(), 'HH24:MI:SS'), coalesce(nullif(application_name, ''), '?'),
-            coalesce(state, '?'), coalesce(wait_event_type, '-'), count(*)
+            coalesce(state, '?'), coalesce(wait_event_type || ':' || wait_event, '-'), count(*)
             FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
             GROUP BY 1, 2, 3, 4" >>"$1" 2>/dev/null || true
         sleep 2
@@ -83,10 +83,10 @@ load_run() {
     awk -F ';' '{ k = $2 " " $3; t[$1 SUBSEP k] += $5 }
         END { for (x in t) { split(x, p, SUBSEP); if (t[x] > peak[p[2]]) peak[p[2]] = t[x] }
               for (k in peak) printf "%-40s %5d\n", k, peak[k] }' "$samples/db" | sort
-    echo "== peak of sessions waiting, by wait_event_type"
+    echo "== peak of active sessions waiting, by wait_event_type:wait_event"
     awk -F ';' '$4 != "-" && $3 == "active" { w[$1 SUBSEP $4] += $5 }
         END { for (x in w) { split(x, p, SUBSEP); if (w[x] > peak[p[2]]) peak[p[2]] = w[x] }
-              for (k in peak) printf "%-20s %5d\n", k, peak[k] }' "$samples/db" | sort
+              for (k in peak) printf "%-32s %5d\n", k, peak[k] }' "$samples/db" | sort -k2 -rn
     echo "== the hot reads and their plans (tests/acceptance/sql/hot_plans.sql)"
     psql <tests/acceptance/sql/hot_plans.sql || load_status=1
     rm -rf "$samples"
