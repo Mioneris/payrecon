@@ -51,16 +51,16 @@ exclude = ["**/__pycache__", "**/.venv"]
 # ---------------------------------------------------------------- import-linter
 # Layer direction per service: domain <- application <- infrastructure | presentation <- bootstrap.
 # Infrastructure and presentation are independent siblings: a router never touches the ORM directly.
-# Every new service is added to root_packages, containers, modules, source_modules and the kit's forbidden_modules
-# (canon/core/architecture.md, new service checklist). "__SVC__" is replaced by the first service; lint-imports is not run before it.
+# A new service is added to all five lists: root_packages, containers, modules, the kit's forbidden_modules and
+# source_modules with its ignore_imports (canon/core/architecture.md, new service checklist).
 [tool.importlinter]
-root_packages = ["kit", "__SVC__"]
+root_packages = ["kit", "shop", "paymock"]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Service layers"
 type = "layers"
-containers = ["__SVC__"]
+containers = ["shop", "paymock"]
 layers = [
     "bootstrap",
     "presentation | infrastructure",
@@ -71,13 +71,13 @@ layers = [
 [[tool.importlinter.contracts]]
 name = "Services are independent of each other"
 type = "independence"
-modules = ["__SVC__"]
+modules = ["shop", "paymock"]
 
 [[tool.importlinter.contracts]]
 name = "Kit never imports a service"
 type = "forbidden"
 source_modules = ["kit"]
-forbidden_modules = ["__SVC__"]
+forbidden_modules = ["shop", "paymock"]
 
 [[tool.importlinter.contracts]]
 name = "Domain is pure: only kit.domain, kit.errors and kit.ids"
@@ -87,13 +87,15 @@ type = "forbidden"
 # service for the package and its submodules (** does not match the package itself). The core is a source too:
 # an ignored import hides the chain behind it, so kit.domain -> kit.db would reach the domain unseen; the core
 # modules therefore import no other kit module.
-source_modules = ["__SVC__.domain", "kit.domain", "kit.errors", "kit.ids"]
+source_modules = ["shop.domain", "paymock.domain", "kit.domain", "kit.errors", "kit.ids"]
 forbidden_modules = [
     "kit.*",
     "sqlalchemy", "fastapi", "starlette", "pydantic", "faststream", "nats", "redis", "taskiq", "dishka",
 ]
 ignore_imports = [
-    "__SVC__.domain -> kit.domain", "__SVC__.domain -> kit.errors", "__SVC__.domain -> kit.ids",
-    "__SVC__.domain.** -> kit.domain", "__SVC__.domain.** -> kit.errors", "__SVC__.domain.** -> kit.ids",
+    "shop.domain -> kit.domain", "shop.domain -> kit.errors", "shop.domain -> kit.ids",
+    "shop.domain.** -> kit.domain", "shop.domain.** -> kit.errors", "shop.domain.** -> kit.ids",
+    "paymock.domain -> kit.domain", "paymock.domain -> kit.errors", "paymock.domain -> kit.ids",
+    "paymock.domain.** -> kit.domain", "paymock.domain.** -> kit.errors", "paymock.domain.** -> kit.ids",
 ]
 unmatched_ignore_imports_alerting = "none"  # not every domain imports all three core modules
