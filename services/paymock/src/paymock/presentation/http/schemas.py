@@ -11,7 +11,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from kit.http.schemas import JsonInt
+from kit.http.schemas import JSON_INTEGER, JsonInt
 from kit.pagination import OffsetPage
 from paymock.application.views import DeliveryView, EventView, FaultRuleView, PaymentView
 from paymock.domain.card import FailureCode
@@ -166,8 +166,10 @@ class FaultRuleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: FaultMode
-    delay_s: JsonInt | None = Field(default=None, ge=1, le=MAX_DELAY_S)
-    remaining: JsonInt | None = Field(default=None, ge=1, le=MAX_REMAINING)
+    # Bounds inside the nullable type, ahead of the check (kit/http/schemas.py): on the field pydantic writes raw
+    # ge/le into OpenAPI, and clients see an unbounded integer.
+    delay_s: Annotated[int, Field(ge=1, le=MAX_DELAY_S), JSON_INTEGER] | None = None
+    remaining: Annotated[int, Field(ge=1, le=MAX_REMAINING), JSON_INTEGER] | None = None
     event_type: EventType | None = None
     payment_id: uuid.UUID | None = None
 
