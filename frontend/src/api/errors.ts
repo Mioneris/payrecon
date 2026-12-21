@@ -13,6 +13,11 @@ export const ErrorCode = {
   PAYMENT_EXPIRED: 'payment_expired',
   CARD_NOT_SUPPORTED: 'card_not_supported',
   VALIDATION_FAILED: 'validation_failed',
+  TOP_UP_AMOUNT_OUT_OF_RANGE: 'top_up_amount_out_of_range',
+  IDEMPOTENCY_KEY_REUSED: 'idempotency_key_reused',
+  OPERATOR_UNAVAILABLE: 'operator_unavailable',
+  RECONCILIATION_IN_PROGRESS: 'reconciliation_in_progress',
+  FAULT_RULE_INVALID: 'fault_rule_invalid',
 } as const
 
 const TEXT_BY_CODE: Record<string, string> = {
@@ -32,9 +37,19 @@ const TEXT_BY_CODE: Record<string, string> = {
   [ErrorCode.PAYMENT_STATUS_CONFLICT]: 'Платёж уже завершён',
   [ErrorCode.PAYMENT_EXPIRED]: 'Срок оплаты истёк',
   [ErrorCode.CARD_NOT_SUPPORTED]: 'Карта не поддерживается: подходят только тестовые номера',
-  idempotency_key_reused: 'Повторный запрос с другими данными',
-  api_key_missing: 'Не передан ключ магазина',
-  api_key_invalid: 'Неверный ключ магазина',
+  [ErrorCode.IDEMPOTENCY_KEY_REUSED]: 'Повторный запрос с другими данными',
+  [ErrorCode.TOP_UP_AMOUNT_OUT_OF_RANGE]: 'Сумма вне допустимых пределов',
+  [ErrorCode.OPERATOR_UNAVAILABLE]: 'Оператор недоступен: платёж не создан, ничего не потеряно — повторите',
+  top_up_not_found: 'Пополнение не найдено',
+  [ErrorCode.RECONCILIATION_IN_PROGRESS]: 'Сверка уже идёт',
+  reconciliation_run_not_found: 'Запуск сверки не найден',
+  [ErrorCode.FAULT_RULE_INVALID]: 'Задержка задаётся только в режиме «задержка», и там она обязательна',
+  fault_rule_not_found: 'Правило уже снято',
+  event_not_found: 'Событие оператора не найдено',
+  // Panel keys live on the proxy (D-0040): the browser never sends one, so a 401 here is the proxy's setup.
+  api_key_missing: 'Прокси не подставил ключ панели: проверьте SHOP_PANEL_KEY и PAYMOCK_MERCHANT_API_KEY',
+  api_key_invalid: 'Ключ панели на прокси не совпадает с ключом сервиса',
+  timeout: 'Сервер не ответил вовремя, повторите',
   [TransportErrorCode.NETWORK_ERROR]: 'Сервер недоступен, проверьте соединение',
 }
 
