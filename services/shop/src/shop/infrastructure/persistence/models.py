@@ -3,8 +3,8 @@
 Every model of the service lives in or is imported into this module, so ``METADATA`` carries every table.
 Models never leave infrastructure: repositories and queries map them to the domain and to views.
 
-No table takes ``SoftDeleteMixin``: customers, their accounts and products are a seed nothing deletes, and an order
-is never deleted — paying it moves its status.
+No table takes ``SoftDeleteMixin``: customers, their accounts and products are a seed nothing deletes, an order is
+never deleted — paying it moves its status — and a ledger entry is only ever inserted.
 """
 
 import uuid
@@ -16,6 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from kit.db.base import VersionMixin
 from kit.db.enums import enum_column
+from shop.domain.ledger import LedgerEntryKind
 from shop.domain.money import CURRENCY
 from shop.domain.order import OrderStatus
 from shop.infrastructure.persistence.base import Base
@@ -32,7 +33,12 @@ class CustomerModel(Base):
 
 
 class AccountModel(Base):
-    """The customer's balance: one account per customer, in the shop's one currency, never below zero."""
+    """The customer's balance: one account per customer, in the shop's one currency, never below zero.
+
+    The balance is the sum of the account's ledger entries (I1); every payment updates this one row under its lock, so
+    the table stands at ``fillfactor = 70`` (set in the revision of ``ledger_entries``): the new row version fits the
+    same page and the update stays HOT.
+    """
 
     __tablename__ = "accounts"
     __table_args__ = (
@@ -77,6 +83,40 @@ class OrderModel(VersionMixin, Base):
     status: Mapped[OrderStatus] = mapped_column(enum_column(OrderStatus, name="order_status", length=16))
     created_at: Mapped[datetime]
     paid_at: Mapped[datetime | None]
+
+
+class LedgerEntryModel(Base):
+    """One change of one balance; rows are only inserted.
+
+    ``amount`` is signed — a debit is negative (D-0015) — so the balance is ``SUM(amount)`` with no ``CASE``.
+    ``top_up_id`` has no foreign key until the top-ups table exists.
+    """
+
+    __tablename__ = "ledger_entries"
+    __table_args__ = (
+        # The owner's feed: WHERE account_id = ? ORDER BY id DESC, keyset by id; also the account key's own index.
+        Index("ix_ledger_entries_account_id_id", "account_id", "id"),
+        CheckConstraint("(order_id IS NULL) <> (top_up_id IS NULL)", name="one_reference"),
+        CheckConstraint(
+            f"(kind = '{LedgerEntryKind.ORDER_DEBIT}') = (order_id IS NOT NULL)", name="reference_matches_kind"
+        ),
+        CheckConstraint(
+            f"(kind = '{LedgerEntryKind.ORDER_DEBIT}' AND amount < 0) "
+            f"OR (kind = '{LedgerEntryKind.TOPUP_CREDIT}' AND amount > 0)",
+            name="amount_sign",
+        ),
+        CheckConstraint("balance_after >= 0", name="balance_after_not_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    account_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("accounts.id", ondelete="RESTRICT"))
+    kind: Mapped[LedgerEntryKind] = mapped_column(enum_column(LedgerEntryKind, name="ledger_entry_kind", length=16))
+    amount: Mapped[Decimal] = mapped_column(MONEY)
+    balance_after: Mapped[Decimal] = mapped_column(MONEY)
+    # Unique: an order is paid once and a top-up credited once (I3) — the store's own guard behind the account lock.
+    order_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("orders.id", ondelete="RESTRICT"), unique=True)
+    top_up_id: Mapped[uuid.UUID | None] = mapped_column(unique=True)
+    created_at: Mapped[datetime]
 
 
 # The service schema with every table registered: what migrations and drift checks compare against.
