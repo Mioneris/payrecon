@@ -1,5 +1,5 @@
 # Dev environment: PostgreSQL, NATS JetStream, one-shot migrations and the API of every service.
-#   docker compose up -d --build
+#   docker compose up -d --build --wait
 # Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
 
 name: payrecon
@@ -82,6 +82,11 @@ services:
     environment: *postgres-env
     ports:
       - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/shop/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     depends_on:
       migrate-shop:
         condition: service_completed_successfully
@@ -92,9 +97,31 @@ services:
     environment: *postgres-env
     ports:
       - "8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/paymock/health', timeout=2)"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     depends_on:
       migrate-paymock:
         condition: service_completed_successfully
+
+  # Black-box acceptance against this compose (D-0007), outside a plain `up`:
+  #   docker compose up -d --wait && docker compose --profile acceptance run --rm acceptance
+  acceptance:
+    profiles: ["acceptance"]
+    build: tests/acceptance
+    image: payrecon-acceptance:dev
+    volumes:
+      - ./tests/acceptance:/acceptance:ro
+    environment:
+      SHOP_URL: http://shop-api:8000/api/shop
+      PAYMOCK_URL: http://paymock-api:8000/api/paymock
+    depends_on:
+      shop-api:
+        condition: service_healthy
+      paymock-api:
+        condition: service_healthy
 
 volumes:
   pgdata:

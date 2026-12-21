@@ -66,7 +66,7 @@ OpenAPI — `/api/<svc>/openapi.json`, Swagger UI — `/api/<svc>/docs`.
 ## Запуск
 
 ```bash
-docker compose up -d --build          # postgres, nats, миграции обеих схем, оба API
+docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API (ждёт healthcheck)
 curl localhost:8000/api/shop/ready
 curl localhost:8001/api/paymock/ready
 docker compose down                   # тома pgdata и natsdata остаются; -v удаляет данные
@@ -86,3 +86,5 @@ uv run ruff format --check .
 uv run pyright -p pyproject.toml
 uv run lint-imports
 ```
+
+Acceptance против запущенного compose и порядок всех проверок — [testing.md](testing.md).

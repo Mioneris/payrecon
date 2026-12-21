@@ -1,0 +1,3 @@
+# Dependencies of the acceptance container only — not part of the uv workspace (D-0007).
+pytest==8.4.2
+httpx==0.28.1
