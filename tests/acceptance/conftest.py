@@ -72,6 +72,18 @@ def merchant_headers() -> dict[str, str]:
 
 
 @pytest.fixture(scope="session")
+def panel_headers() -> dict[str, str]:
+    """The shop's panel key: runs a manual reconciliation and reads its items."""
+    return {"Authorization": f"Bearer {_env('SHOP_PANEL_KEY')}"}
+
+
+@pytest.fixture(scope="session")
+def webhook_secret() -> str:
+    """The merchant's webhook secret: the suite replays an operator's event signed as the operator would."""
+    return _env("PAYMOCK_MERCHANT_WEBHOOK_SECRET")
+
+
+@pytest.fixture(scope="session")
 def db() -> Iterator[psycopg.Connection]:
     conninfo = psycopg.conninfo.make_conninfo(
         host=_env("POSTGRES_HOST"),

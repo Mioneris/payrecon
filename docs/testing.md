@@ -8,6 +8,15 @@
 `tests/acceptance` проверяет систему снаружи, как чёрный ящик: шлёт HTTP-запросы к запущенному dev-compose. Тесты идут
 в своём контейнере.
 
+Одна команда — стенд, весь набор и настоящий рестарт магазина во время доставки вебхука:
+
+```bash
+tests/acceptance/run.sh          # последняя строка — acceptance: PASS | FAIL, код возврата — итог
+tests/acceptance/run.sh load     # нагрузка лесенкой 10/50/150 с замером CPU и планами горячих выборок
+```
+
+На хосте нужны Docker с compose и POSIX `sh`. Набор без рестарта — теми же командами, что и раньше:
+
 ```bash
 docker compose up -d --build --wait                               # postgres, nats, миграции, API, воркеры и планировщики shop и paymock, фронт; ждёт healthcheck
 docker compose --profile acceptance run --rm --build acceptance   # прогон: pytest -v, код возврата — итог
@@ -21,7 +30,7 @@ docker compose down                                               # -v — за�
 - Адреса сервисов задаются переменными `SHOP_URL` и `PAYMOCK_URL` в `docker-compose.yml`. Если адреса нет или сервис
   недоступен, тест падает, а не пропускается.
 
-Сценарии, данные прогона, параллельный стенд и пробная нагрузка — [`docs/acceptance.md`](acceptance.md).
+Сценарии, рестарт, данные прогона, параллельный стенд и нагрузка — [`docs/acceptance.md`](acceptance.md).
 
 ## Одна проверка
 
