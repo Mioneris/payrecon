@@ -1,6 +1,6 @@
 """Issue and verify access tokens.
 
-Contract with identity, which issues the tokens: EdDSA signature, ``kid`` header for key rotation, required
+Contract with the issuing service: EdDSA signature, ``kid`` header for key rotation, required
 ``exp``/``iss``/``aud``/``sub``, ``sub`` is the user UUID. A staff member's token also carries ``access`` — a section to
 ``view`` | ``full`` map, a missing section meaning no access. The super-admin's token carries ``sa: true``: the subject
 lives outside the platform's users; no other value is written or accepted. Any other claim is ignored. The verifier pins
@@ -112,7 +112,7 @@ def _access(raw: object) -> dict[str, AccessLevel]:
 
 
 class TokenIssuer:
-    """Signs access tokens. Used by identity in production and by the test stand to mint tokens."""
+    """Signs access tokens: in the service that issues them, and on a test stand to mint tokens."""
 
     def __init__(self, private_key: Ed25519PrivateKey, *, kid: str, issuer: str, audience: str) -> None:
         self._key = private_key
