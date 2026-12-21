@@ -1,6 +1,65 @@
 # Архитектура payrecon
 
-Какие сервисы есть, из каких процессов они состоят, как их запустить; доменная модель и API — по мере реализации.
+Баланс магазина, который пополняется через платёжного оператора и сверяется с ним. Документ описывает, какие сервисы
+и процессы есть и как они связаны, какие данные хранят, как идёт пополнение от платежа до проводки, а затем — ручки
+каждого сервиса, вебхуки, здоровье и запуск. Что делать, когда сценарий сломался, — [operations.md](operations.md).
+
+## Обзор
+
+Два сервиса в одном репозитории: `shop` — магазин с балансом покупателя, `paymock` — мок платёжного оператора. Браузер
+ходит на один адрес — nginx контейнера `frontend` (:8080): он отдаёт SPA и проксирует `/api/shop/` в `shop-api` и
+`/api/paymock/` в `paymock-api`. Сервисы общаются по HTTP: магазин создаёт платежи и читает ленту событий оператора,
+оператор присылает магазину подписанные вебхуки. NATS нужен только фоновым ролям (очереди задач Taskiq), PostgreSQL один —
+у каждого сервиса своя схема.
+
+```mermaid
+flowchart LR
+    browser(["Браузер"])
+
+    subgraph stand["docker compose"]
+        frontend["frontend<br/>nginx :8080"]
+
+        subgraph shop_svc["shop"]
+            shop_api["shop-api :8000"]
+            shop_worker["shop-worker"]
+            shop_sched["shop-scheduler"]
+            migrate_shop["migrate-shop<br/>(разово)"]
+        end
+
+        subgraph paymock_svc["paymock"]
+            paymock_api["paymock-api :8000"]
+            paymock_worker["paymock-worker"]
+            paymock_sched["paymock-scheduler"]
+            migrate_paymock["migrate-paymock<br/>(разово)"]
+        end
+
+        nats[["NATS JetStream<br/>SHOP_TASKS · PAYMOCK_TASKS"]]
+        pg[("PostgreSQL 18<br/>схемы shop и paymock")]
+    end
+
+    browser -->|"HTTP :8080"| frontend
+    frontend -->|"/api/shop/"| shop_api
+    frontend -->|"/api/paymock/"| paymock_api
+
+    shop_api -->|"POST /payments<br/>GET /payments/id"| paymock_api
+    paymock_worker -->|"POST /webhooks/operator<br/>подпись Paymock-Signature"| shop_api
+    shop_worker -->|"GET /events<br/>лента для сверки"| paymock_api
+    shop_api -.->|"GET /events<br/>ручная сверка"| paymock_api
+
+    shop_sched -->|"задачи"| nats
+    paymock_sched -->|"задачи"| nats
+    nats -->|"задачи"| shop_worker
+    nats -->|"задачи"| paymock_worker
+
+    shop_api --> pg
+    shop_worker --> pg
+    paymock_api --> pg
+    paymock_worker --> pg
+    migrate_shop -->|"схема shop"| pg
+    migrate_paymock -->|"схема paymock"| pg
+```
+
+Порты хоста — § «Порты dev-окружения». Внутри сети compose все API слушают :8000.
 
 ## Сервисы
 
@@ -29,30 +88,185 @@
 | `scheduler` | `python -m shop scheduler` | кикает сверку (раз в `SHOP_RECONCILIATION_INTERVAL_S`, 60 с) и очистку inbox (раз в `SHOP_INBOX_PURGE_INTERVAL_S`, 300 с); **ровно одна реплика** |
 | миграции | `alembic -c /app/alembic.ini upgrade head` | одноразовый процесс: схема сервиса и её ревизии, затем выход с кодом 0 |
 
-Фоновые роли есть у обоих сервисов: у `paymock` (D-0024) и у `shop` (4.2, сверка). Они опрашивают таблицы и ленту
+Фоновые роли есть у обоих сервисов: у `paymock` (D-0024) и у `shop` (сверка с лентой оператора). Они опрашивают таблицы и ленту
 оператора, outbox, relay и consumer нет, `api` в NATS не ходит. У фоновой роли нет HTTP: liveness-проба — `python -m kit.heartbeat` (файл,
 который обновляет event loop процесса).
-
-```
-                 ┌─────────────┐
-                 │ postgres 18 │◀──────────────┬───────────────┬──────────────┐
-                 └─────────────┘               │               │              │
-                        ▲                      │               │              │
-         migrate-shop ──┘ (схема shop)   shop-api :8000   paymock-api :8001   │
-         migrate-paymock ─────────────────────────────────────────────────────┤ (схема paymock)
-                                                  paymock-worker ─────────────┤
-                 ┌────────────────┐                  ▲      │ POST вебхука        │
-                 │ nats JetStream │◀── задачи ───────┘      ▼                     │
-                 │ PAYMOCK_TASKS  │◀── paymock-scheduler   shop-api: /webhooks/operator
-                 │ SHOP_TASKS     │◀── shop-scheduler                             │
-                 └────────────────┘──▶ shop-worker ── GET /api/paymock/v1/events ─┘ (схема shop)
-```
 
 NATS — только потоки задач Taskiq `PAYMOCK_TASKS` и `SHOP_TASKS` (work queue): scheduler кладёт туда периодические
 задачи, диспетчер `paymock` — задачу доставки на каждую арендованную строку. API брокер не использует.
 
 Обе миграции идут параллельно в одну БД: у каждой своя схема и свой advisory-лок `alembic:<schema>`. Таблица
 `alembic_version` лежит в схеме сервиса.
+
+## Сущности
+
+Одна БД, две схемы; сервисы читают только свою. Ограничения и индексы — в моделях (`persistence/models.py`) и ревизиях
+миграций; ниже — связи и то, что держит инварианты. Подробности по таблицам — в разделах каждого сервиса.
+
+**Схема `shop`** (11 таблиц и служебная `alembic_version`):
+
+```mermaid
+erDiagram
+    customers ||--|| accounts : "один счёт"
+    customers ||--o{ orders : "заказы"
+    products ||--o{ orders : "товар"
+    customers ||--o{ top_ups : "пополнения"
+    accounts ||--o{ ledger_entries : "проводки"
+    orders |o--o| ledger_entries : "order_debit"
+    top_ups |o--o| ledger_entries : "topup_credit"
+    reconciliation_runs ||--o{ reconciliation_items : "операции запуска"
+    reconciliation_runs |o--o{ top_ups : "recovered_by_run_id"
+    top_ups |o--o{ reconciliation_items : "top_up_id"
+
+    accounts {
+        uuid id PK
+        uuid customer_id FK
+        numeric balance
+    }
+    ledger_entries {
+        uuid id PK
+        uuid account_id FK
+        uuid order_id FK
+        uuid top_up_id FK
+        numeric amount
+        numeric balance_after
+    }
+    top_ups {
+        uuid id PK
+        uuid customer_id FK
+        string status
+        uuid operator_payment_id
+        string credited_via
+        uuid recovered_by_run_id FK
+    }
+    webhook_events {
+        uuid id PK
+        uuid event_id
+        boolean signature_ok
+        string outcome
+    }
+    inbox {
+        string consumer PK
+        uuid event_id PK
+    }
+    reconciliation_cursor {
+        smallint id PK
+        bigint position
+    }
+```
+
+`webhook_events`, `inbox` и `reconciliation_cursor` ни с чем не связаны внешним ключом: журнал приёма вебхука, отметки
+применённых событий и позиция в ленте оператора. Покупатели, товары и заказы — сид и оплата заказа; проводки только
+вставляются.
+
+**Схема `paymock`** (4 таблицы и служебная `alembic_version`):
+
+```mermaid
+erDiagram
+    payments ||--o{ events : "события"
+    events ||--o{ webhook_deliveries : "доставки"
+    fault_rules |o--o{ webhook_deliveries : "применённое правило"
+    payments |o--o{ fault_rules : "правило для платежа"
+
+    payments {
+        uuid id PK
+        string merchant_reference
+        string idempotency_key
+        numeric amount
+        string status
+        datetime expires_at
+    }
+    events {
+        uuid id PK
+        uuid payment_id FK
+        string type
+        bigint seq
+    }
+    webhook_deliveries {
+        uuid id PK
+        uuid event_id FK
+        uuid fault_rule_id FK
+        string status
+        int attempt
+        datetime next_attempt_at
+    }
+    fault_rules {
+        uuid id PK
+        string mode
+        int remaining
+        uuid payment_id FK
+    }
+```
+
+Лента `events` растёт только вставками, порядок задаёт `seq`; правило сбоя снимается мягким удалением (`is_deleted`).
+
+### Инварианты shop
+
+| | Инвариант | Чем держится |
+|---|---|---|
+| I1 | баланс счёта = сумма его проводок и не ниже нуля | проводка и `accounts.balance` меняются в одной транзакции под блокировкой строки счёта; в БД — `ck_accounts_balance_not_negative`, `ck_ledger_entries_balance_after_not_negative`, `ck_ledger_entries_amount_sign`. Равенства «баланс = сумма» ограничение БД не проверяет — его проверяет запрос из [operations.md](operations.md) |
+| I2 | пополнение зачисляется не больше одного раза, каким бы путём оно ни пришло (вебхук, сверка, повтор, гонка) | `uq_ledger_entries_top_up_id`; `ck_top_ups_credit_matches_status` (`succeeded` ровно у зачисленного); первичный ключ `inbox (consumer, event_id)` гасит повтор вебхука; финальное пополнение отвечает `late`, а не зачисляет снова |
+| I3 | заказ списывается не больше одного раза; отказ по нехватке средств ничего не пишет | `uq_ledger_entries_order_id`, `ck_orders_paid_at_matches_status`; повтор оплаты оплаченного заказа — 200 без записи |
+| I4 | вебхук и сверка зачисляют одной и той же командой `SettleTopUp`; различает их только `credited_via` | `ck_top_ups_recovered_matches_credit`: `recovered_by_run_id` задан тогда и только тогда, когда `credited_via = reconciliation` |
+
+## Потоки
+
+Пополнение от создания до проводки. Сплошная линия — основной путь через вебхук; ветка `alt` — вебхук потерян, баланс
+доводит сверка. Имена ручек и полей — из § «shop» и § «paymock» ниже.
+
+В собранном образе `frontend` страница `/top-up` не создаёт пополнение через магазин: кнопка создания платежа выключена,
+а `npm run dev` создаёт платёж у оператора напрямую, мимо `shop` ([frontend.md](frontend.md)). Поэтому поток ниже идёт по
+HTTP API: «клиент» — это SPA или `curl` с токеном покупателя.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Клиент
+    participant S as shop-api
+    participant P as paymock-api
+    participant PW as paymock-worker
+    participant SW as shop-worker
+    participant DB as PostgreSQL
+
+    C->>S: POST /api/shop/v1/top-ups {amount} + Idempotency-Key
+    S->>DB: top_ups: status created
+    S->>P: POST /api/paymock/v1/payments {amount, currency, merchant_reference = top_up.id}
+    P-->>S: 201 платёж requires_payment, client_secret
+    S->>DB: top_ups: status pending, operator_payment_id
+    S-->>C: 201 {id, status pending, payment_id, client_secret}
+
+    C->>P: POST /api/paymock/v1/payments/{id}/confirm {client_secret, card}
+    P->>DB: платёж succeeded, events (seq), webhook_deliveries scheduled
+    P-->>C: 200 {status succeeded}
+
+    alt вебхук дошёл
+        PW->>DB: диспетчер арендует доставку (раз в 1 с)
+        PW->>S: POST /api/shop/v1/webhooks/operator, Paymock-Signature
+        S->>DB: inbox, SettleTopUp: ledger_entries topup_credit, accounts.balance, top_ups succeeded (credited_via webhook), webhook_events applied
+        S-->>PW: 200 {outcome applied}
+    else вебхук потерян (сбой drop, отказ получателя на всех попытках)
+        Note over SW,DB: раз в SHOP_RECONCILIATION_INTERVAL_S (60 с)
+        SW->>P: GET /api/paymock/v1/events?offset&limit (ключ магазина)
+        P-->>SW: страница ленты
+        SW->>DB: SettleTopUp: ledger_entries topup_credit, balance, top_ups succeeded (credited_via reconciliation), reconciliation_items recovered
+    end
+
+    opt вебхук пришёл после сверки
+        PW->>S: POST /api/shop/v1/webhooks/operator
+        S-->>PW: 200 {outcome late}, баланс не меняется
+    end
+
+    C->>S: GET /api/shop/v1/account
+    S-->>C: баланс с зачисленной суммой
+```
+
+Основной канал — вебхук: пополнение зачисляется через секунды после confirm (опрос диспетчера — раз в секунду).
+Сверка — страховка; запускается по расписанию или вручную из панели ([reconciliation.md](reconciliation.md)). Оба пути
+вызывают один шаг `SettleTopUp`, поэтому гонка вебхука и сверки зачисляет ровно один раз (I2, I4): проигравший видит
+финальное пополнение и отвечает `late` (вебхук) или `already_applied` (сверка).
+
+Если оператор недоступен при создании, `POST /top-ups` отвечает 503 `operator_unavailable`: пополнение остаётся
+`created`, тот же запрос с тем же `Idempotency-Key` безопасно повторить.
 
 ## shop: покупатели, demo-вход, каталог, заказы, баланс, пополнения
 
@@ -156,7 +370,7 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
    `payment.expired` — `failed` / `expired`, проводки нет. Из `created` событие заполняет id платежа.
 
 Всё, кроме неверной подписи, отвечает 200: повтор оператора исхода не изменит. 503 `busy` — только сбой хранилища,
-оператор повторит. Тот же шаг расчёта вызывает сверка (4.2) с `credited_via = reconciliation` — см.
+оператор повторит. Тот же шаг расчёта вызывает сверка с `credited_via = reconciliation` — см.
 [reconciliation.md](reconciliation.md).
 
 | Переменная `shop-api` | По умолчанию | Что |
@@ -178,9 +392,9 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 а вставка в начало списка «новые первыми» сдвигает следующие страницы. Для экранов это допустимо; ленту сверки
 (`GET /api/paymock/v1/events`) это не касается — см. § paymock.
 
-**Breaking-изменение API `shop` (подфаза 3.1).** У `GET /demo/customers`, `GET /products`, `GET /orders`,
+**Breaking-изменение API `shop` (курсорная пагинация убрана).** У `GET /demo/customers`, `GET /products`, `GET /orders`,
 `GET /account/ledger` параметр `cursor` убран (лишний параметр игнорируется), в ответе вместо `next_cursor` —
-`total`, `limit`, `offset`; 422 `invalid_cursor` больше нет. Внешних потребителей не было: SPA появится в 5.1.
+`total`, `limit`, `offset`; 422 `invalid_cursor` больше нет. SPA (`frontend/`, [frontend.md](frontend.md)) читает страницы по `limit`/`offset`.
 
 ## paymock: платежи и лента событий
 
@@ -241,7 +455,7 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 - **`client_secret` хранится открыто:** повтор создания обязан вернуть его снова. Это доступ к одному платежу, а не
   учётные данные.
 - **`Idempotency-Key` бессрочный**, повтор отвечает текущим состоянием платежа, а не сохранённым первым ответом.
-- **Браузер и confirm — один origin** через прокси SPA (5.1); CORS выключен.
+- **Браузер и confirm — один origin** через nginx контейнера `frontend` (и прокси Vite в `npm run dev`); CORS выключен.
 - **Истечение — только сверкой** раз в 2 с, без таймера на каждый платёж (D-0024): `expired` наступает в пределах
   нескольких секунд после `expires_at`, а не ровно в срок.
 
@@ -273,7 +487,7 @@ data: {object}}`, та же сериализация). Заголовки:
 | `User-Agent` | `payrecon/paymock` |
 
 Проверка подписи у получателя — `kit.webhooks.verify(secret, body, header, now=…, tolerance_s=300)`: одна реализация
-для отправителя (3.2) и получателя (shop, § «Пополнение и приём вебхука»). Отказы: `malformed` (нет `t`/`v1`, не число, не hex), `expired`
+для отправителя (`paymock`) и получателя (`shop`, § «Пополнение и приём вебхука»). Отказы: `malformed` (нет `t`/`v1`, не число, не hex), `expired`
 (`|now − t| > 300`, ровно 300 проходит), `mismatch` (несколько `v1` — достаточно одного совпавшего).
 
 **Исход попытки.** 2xx — `delivered`. Иной код — `http_status` с кодом. Таймаут — `timeout`. Отказ или обрыв
@@ -314,7 +528,7 @@ soft delete) и `webhook_deliveries` (FK на событие и правило; 
 | `PAYMOCK_WEBHOOK_CONNECT_TIMEOUT_S` | 2 | таймаут соединения |
 | `PAYMOCK_WEBHOOK_RETRY_DELAYS_S` | `[10,60,300,1800]` | паузы после попыток 1..n (JSON); попыток на одну больше |
 
-Ручки приёма в `shop` до 4.1 нет: в dev доставки заканчиваются `failed`.
+Приёмник вебхука в `shop` — `POST /api/shop/v1/webhooks/operator` (§ «Пополнение и приём вебхука»); в dev compose `paymock-worker` шлёт туда по умолчанию. Если `shop-api` недоступен или отвечает не 2xx, доставка проходит все попытки и заканчивается `failed`; потерянное зачисление восстановит сверка.
 
 ### Допущения вебхуков
 
@@ -325,8 +539,8 @@ soft delete) и `webhook_deliveries` (FK на событие и правило; 
 - **доставка не позже ~1–2 с** после события (опрос раз в секунду, D-0024);
 - **порядок доставок одного платежа не гарантирован, дубль возможен** (аренда истекла при живой отправке, повтор
   задачи после сбоя БД): получатель дедуплицирует по `Paymock-Event-Id`;
-- **правило выбирается под блокировкой ленты**: она удерживается на выбор правила и вставку доставки дольше, чем в
-  3.1; замер — в нагрузке 6.2.
+- **правило выбирается под блокировкой ленты**: она удерживается на выбор правила и вставку доставки, то есть дольше, чем на
+  одну вставку события; нагрузочная проба ([acceptance.md](acceptance.md)) бьёт только по `shop`, этот участок ею не измеряется.
 
 ## Health
 
@@ -339,31 +553,37 @@ OpenAPI — `/api/<svc>/openapi.json`, Swagger UI — `/api/<svc>/docs`.
 
 ## Порты dev-окружения
 
-| Сервис compose | Порт на хосте |
-|---|---|
-| `postgres` | 5432 |
-| `nats` | 4222 (клиенты), 8222 (мониторинг) |
-| `shop-api` | 8000 |
-| `paymock-api` | 8001 |
+| Сервис compose | Порт на хосте | Переменная |
+|---|---|---|
+| `postgres` | 5432 | `PUBLISH_POSTGRES_PORT` |
+| `nats` | 4222 (клиенты), 8222 (мониторинг) | `PUBLISH_NATS_PORT`, `PUBLISH_NATS_MONITOR_PORT` |
+| `shop-api` | 8000 | `PUBLISH_SHOP_PORT` |
+| `paymock-api` | 8001 | `PUBLISH_PAYMOCK_PORT` |
+| `frontend` | 8080 | `PUBLISH_FRONTEND_PORT` |
+
+Фоновые роли и `migrate-*` портов на хост не публикуют. Внутри сети compose каждый API слушает :8000, `frontend` — :8080.
 
 ## Запуск
 
 ```bash
-docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API, worker и scheduler обоих сервисов
+docker compose up -d --build --wait   # postgres 18, nats, migrate-shop и migrate-paymock, shop-{api,worker,scheduler}, paymock-{api,worker,scheduler}, frontend
 curl localhost:8000/api/shop/ready
 curl localhost:8001/api/paymock/ready
+curl -I localhost:8080/               # SPA; тот же API — localhost:8080/api/shop/ready и /api/paymock/ready
 docker compose down                   # тома pgdata и natsdata остаются; -v удаляет данные
 ```
 
-`.env` не нужен: у переменных есть значения по умолчанию прямо в `docker-compose.yml`, а `.env.example`
-перечисляет их на случай переопределения.
+`.env` не нужен: у переменных есть значения по умолчанию прямо в `docker-compose.yml`, а `.env.example` перечисляет
+настройки сервисов. На стенд compose влияют только переменные, которые `docker-compose.yml` пробрасывает в контейнеры;
+остальные (например, интервалы сверки) берутся из умолчаний кода. Второй стенд рядом с первым — свой `COMPOSE_PROJECT_NAME`, `IMAGE_TAG` и свои
+`PUBLISH_*_PORT`, включая `PUBLISH_FRONTEND_PORT` ([operations.md](operations.md) § «Остановка и сброс»).
 
 ## Проверки кода
 
 Локально и в GitHub Actions (`.github/workflows/gates.yml`) выполняются одни и те же команды:
 
 ```bash
-uv sync --all-packages
+uv sync --frozen --all-packages
 uv run ruff check --no-fix .
 uv run ruff format --check .
 uv run pyright -p pyproject.toml
