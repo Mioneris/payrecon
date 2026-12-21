@@ -1,12 +1,14 @@
 """dishka providers of the service."""
 
-import uuid
+import hashlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Final
 
 import httpx2
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from dishka import (
     Provider,
     Scope,
@@ -101,6 +103,9 @@ from shop.infrastructure.repositories import (
 from shop.infrastructure.tokens import KitAccessTokens
 from shop.presentation.http.panel import BearerPanelKey, PanelCredentials
 
+# Hex characters of the public key's SHA-256 that name it: enough to tell keys apart, short in every token header.
+_KID_LENGTH: Final = 16
+
 
 @dataclass(frozen=True, slots=True)
 class SigningKey:
@@ -109,11 +114,11 @@ class SigningKey:
 
 
 class DemoAuthProvider(Provider):
-    """Signing and checking the demo sign-in's tokens with one key that lives only in this process (D-0013).
+    """Signing and checking the demo sign-in's tokens with the key from the environment (D-0043).
 
-    The key is made once per process, so a restart of the API refuses every token issued before it (``kid``
-    unknown): the client signs in again. That also means one API replica. Nothing revokes a token: it stands until
-    it expires.
+    Every worker and replica of the API holds the same key, so any of them accepts a token another issued, and a
+    restart keeps tokens valid. The ``kid`` is derived from the public key: a new key refuses the old tokens
+    (``kid`` unknown) and the client signs in again. Nothing revokes a token: it stands until it expires.
     """
 
     scope = Scope.APP
@@ -124,7 +129,10 @@ class DemoAuthProvider(Provider):
 
     @provide
     def signing_key(self) -> SigningKey:
-        return SigningKey(kid=uuid.uuid4().hex, private_key=Ed25519PrivateKey.generate())
+        seed = bytes.fromhex(self._settings.signing_seed.get_secret_value())
+        private_key = Ed25519PrivateKey.from_private_bytes(seed)
+        public = private_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        return SigningKey(kid=hashlib.sha256(public).hexdigest()[:_KID_LENGTH], private_key=private_key)
 
     @provide
     def issuer(self, key: SigningKey) -> TokenIssuer:

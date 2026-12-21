@@ -2,6 +2,7 @@
 
 import sys
 from enum import StrEnum
+from typing import Final
 
 import uvicorn
 
@@ -9,8 +10,11 @@ from kit.logging import configure_logging
 from kit.messaging.process import run_until_signal
 from shop.bootstrap import processes
 from shop.bootstrap.container import SERVICE
-from shop.bootstrap.http import create_app
+from shop.bootstrap.http import create_app_from_env
 from shop.bootstrap.settings import load_api_settings, load_scheduler_settings, load_settings, load_worker_settings
+
+# uvicorn takes workers only with an import string; each worker calls the factory itself.
+APP_FACTORY: Final = f"{create_app_from_env.__module__}:{create_app_from_env.__qualname__}"
 
 
 class Role(StrEnum):
@@ -25,9 +29,12 @@ def main(argv: list[str]) -> None:
     configure_logging(service=f"{SERVICE}-{role}", level=settings.logging.level)
     match role:
         case Role.API:
+            # Read here as well: a bad environment stops the process before any worker is spawned.
             api = load_api_settings()
             uvicorn.run(
-                create_app(settings, api),
+                APP_FACTORY,
+                factory=True,
+                workers=api.http.workers,
                 host=api.http.host,
                 port=api.http.port,
                 timeout_keep_alive=api.http.keep_alive_s,

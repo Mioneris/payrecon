@@ -22,6 +22,7 @@ def create_engine(settings: PostgresSettings, *, application_name: str) -> Async
         database_url(settings),
         pool_size=settings.pool_size,
         max_overflow=settings.max_overflow,
+        pool_timeout=settings.pool_timeout_s,
         pool_pre_ping=True,
         connect_args={
             # Connection attempt deadline: an unreachable server must fail fast, not after the OS TCP timeout.

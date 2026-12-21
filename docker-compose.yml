@@ -4,6 +4,9 @@
 # Starts from a clean clone without .env: every variable has a dev default here; .env.example lists them.
 # A parallel stand (another project, see docs/acceptance.md): COMPOSE_PROJECT_NAME, IMAGE_TAG and the published ports
 # PUBLISH_POSTGRES_PORT, PUBLISH_NATS_PORT, PUBLISH_NATS_MONITOR_PORT, PUBLISH_SHOP_PORT, PUBLISH_PAYMOCK_PORT.
+# The APIs run several uvicorn workers (D-0043): SHOP_API_WORKERS, PAYMOCK_API_WORKERS. Each worker and each background
+# role holds up to POSTGRES_POOL_SIZE + POSTGRES_MAX_OVERFLOW (10 + 10) connections; max_connections of PostgreSQL is
+# raised to fit all of them (the budget: docs/architecture.md).
 
 name: payrecon
 
@@ -13,6 +16,9 @@ x-postgres-env: &postgres-env
   POSTGRES_DB: ${POSTGRES_DB:-payrecon}
   POSTGRES_USER: ${POSTGRES_USER:-payrecon}
   POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payrecon}
+  POSTGRES_POOL_SIZE: ${POSTGRES_POOL_SIZE:-10}
+  POSTGRES_MAX_OVERFLOW: ${POSTGRES_MAX_OVERFLOW:-10}
+  POSTGRES_POOL_TIMEOUT_S: ${POSTGRES_POOL_TIMEOUT_S:-5}
   LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
 x-shop-image: &shop-image
@@ -65,6 +71,7 @@ x-migrate: &migrate
 services:
   postgres:
     image: postgres:18
+    command: ["postgres", "-c", "max_connections=${POSTGRES_MAX_CONNECTIONS:-200}"]
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-payrecon}
       POSTGRES_USER: ${POSTGRES_USER:-payrecon}
@@ -112,6 +119,10 @@ services:
       OPERATOR_WEBHOOK_SECRET: ${PAYMOCK_MERCHANT_WEBHOOK_SECRET:-whsec_payrecon_dev_secret}
       # The shop's panel (D-0033): Bearer key of the reconciliation runs. Dev value, not a secret.
       SHOP_PANEL_KEY: ${SHOP_PANEL_KEY:-pk_payrecon_dev_panel_key}
+      # Signs the demo sign-in's tokens, the same in every worker (D-0043): Ed25519 seed in hex. Dev value, not a secret.
+      DEMO_AUTH_SIGNING_SEED: ${DEMO_AUTH_SIGNING_SEED:-d45000b593406178acbfd11249b8c6da31eab5af6cb618287cdb77ceed85dc2b}
+      HTTP_WORKERS: ${SHOP_API_WORKERS:-4}
+      HTTP_MAX_IN_FLIGHT: ${SHOP_API_MAX_IN_FLIGHT:-100}
     ports:
       - "${PUBLISH_SHOP_PORT:-8000}:8000"
     healthcheck:
@@ -167,6 +178,8 @@ services:
       PAYMOCK_MERCHANT_ID: ${PAYMOCK_MERCHANT_ID:-0193f1d2-7c00-7000-8000-000000000001}
       PAYMOCK_MERCHANT_API_KEY: ${PAYMOCK_MERCHANT_API_KEY:-sk_test_payrecon_dev}
       PAYMOCK_PAYMENT_TTL_S: ${PAYMOCK_PAYMENT_TTL_S:-1800}
+      HTTP_WORKERS: ${PAYMOCK_API_WORKERS:-2}
+      HTTP_MAX_IN_FLIGHT: ${PAYMOCK_API_MAX_IN_FLIGHT:-100}
     ports:
       - "${PUBLISH_PAYMOCK_PORT:-8001}:8000"
     healthcheck:
@@ -230,13 +243,15 @@ services:
         condition: service_healthy
 
   # A second operator API for the expiry scenario only (D-0022): same image and database, a 2 s payment TTL, no
-  # published port. `extends` keeps every other setting of paymock-api.
+  # published port, one worker (it serves one scenario; fewer connections). `extends` keeps every other setting of
+  # paymock-api.
   paymock-api-short-ttl:
     extends:
       service: paymock-api
     profiles: ["acceptance"]
     environment:
       PAYMOCK_PAYMENT_TTL_S: "2"
+      HTTP_WORKERS: "1"
     ports: !reset []
 
   # Load probe of the shop API, outside a plain `up`; parameters go as arguments:
