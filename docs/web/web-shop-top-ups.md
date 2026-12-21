@@ -65,7 +65,7 @@ Path: `top_up_id` — UUID. Ответ тот же `TopUpOut`, что в `201`, 
 | Поле | Тип | Описание |
 |---|---|---|
 | `status` | enum | `created` — записано, платёж у оператора не заведён (после `503 operator_unavailable`); `pending` — платёж ждёт оплаты; `succeeded` — баланс пополнен; `failed` — платёж отклонён или оператор отказал; `expired` — платёж не оплачен в срок. Три последних — финальные, статус больше не меняется |
-| `credited_via` | `webhook` \| `reconciliation` \| null | чем зачислено; `null`, пока не `succeeded`. `reconciliation` появится с подфазы 4.2, сейчас приходит только `webhook` |
+| `credited_via` | `webhook` \| `reconciliation` \| null | чем зачислено; `null`, пока не `succeeded`. `reconciliation` — пополнение восстановила сверка, вебхук оператора не дошёл ([reconciliation.md](../reconciliation.md)) |
 | `credited_at` | string (дата-время) \| null | момент зачисления; `null`, пока не `succeeded` |
 | `payment_id`, `client_secret` | uuid \| null, string \| null | **только в ответе `POST`**; в `GET` полей нет. `client_secret` не хранится: его не получить позже, кроме повтора `POST` с тем же ключом, пока статус `pending`. `client_secret: null` — подтверждать нечего (финальное пополнение). `payment_id: null` — оператор отказал, платежа нет |
 

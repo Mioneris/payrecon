@@ -25,10 +25,12 @@
 | `api` | `python -m <svc> api` | HTTP API сервиса на порту 8000 внутри контейнера |
 | `worker` | `python -m paymock worker` | задачи Taskiq: диспетчер и отправка вебхуков, истечение неоплаченных платежей; реплик сколько угодно |
 | `scheduler` | `python -m paymock scheduler` | кикает периодические задачи (диспетчер доставок раз в 1 с, сверка истечения раз в 2 с); **ровно одна реплика** |
+| `worker` | `python -m shop worker` | задачи Taskiq: сверка с лентой оператора по расписанию, очистка отметок inbox; реплик сколько угодно (второй запуск сверки при живом первом пропускается) |
+| `scheduler` | `python -m shop scheduler` | кикает сверку (раз в `SHOP_RECONCILIATION_INTERVAL_S`, 60 с) и очистку inbox (раз в `SHOP_INBOX_PURGE_INTERVAL_S`, 300 с); **ровно одна реплика** |
 | миграции | `alembic -c /app/alembic.ini upgrade head` | одноразовый процесс: схема сервиса и её ревизии, затем выход с кодом 0 |
 
-У `shop` только роль `api`. Фоновые роли есть у `paymock` (D-0024): они опрашивают таблицы, outbox, relay и
-consumer нет, `api` в NATS не ходит. У фоновой роли нет HTTP: liveness-проба — `python -m kit.heartbeat` (файл,
+Фоновые роли есть у обоих сервисов: у `paymock` (D-0024) и у `shop` (4.2, сверка). Они опрашивают таблицы и ленту
+оператора, outbox, relay и consumer нет, `api` в NATS не ходит. У фоновой роли нет HTTP: liveness-проба — `python -m kit.heartbeat` (файл,
 который обновляет event loop процесса).
 
 ```
@@ -38,15 +40,16 @@ consumer нет, `api` в NATS не ходит. У фоновой роли не�
                         ▲                      │               │              │
          migrate-shop ──┘ (схема shop)   shop-api :8000   paymock-api :8001   │
          migrate-paymock ─────────────────────────────────────────────────────┤ (схема paymock)
-                                                  paymock-worker ─────────────┘
-                 ┌────────────────┐                  ▲      │ POST вебхука
-                 │ nats JetStream │◀── задачи ───────┘      ▼
+                                                  paymock-worker ─────────────┤
+                 ┌────────────────┐                  ▲      │ POST вебхука        │
+                 │ nats JetStream │◀── задачи ───────┘      ▼                     │
                  │ PAYMOCK_TASKS  │◀── paymock-scheduler   shop-api: /webhooks/operator
-                 └────────────────┘
+                 │ SHOP_TASKS     │◀── shop-scheduler                             │
+                 └────────────────┘──▶ shop-worker ── GET /api/paymock/v1/events ─┘ (схема shop)
 ```
 
-NATS — только поток задач Taskiq `PAYMOCK_TASKS` (work queue): scheduler кладёт туда периодические задачи, диспетчер
-— задачу доставки на каждую арендованную строку. API брокер не использует.
+NATS — только потоки задач Taskiq `PAYMOCK_TASKS` и `SHOP_TASKS` (work queue): scheduler кладёт туда периодические
+задачи, диспетчер `paymock` — задачу доставки на каждую арендованную строку. API брокер не использует.
 
 Обе миграции идут параллельно в одну БД: у каждой своя схема и свой advisory-лок `alembic:<schema>`. Таблица
 `alembic_version` лежит в схеме сервиса.
@@ -71,15 +74,23 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
 | `GET /top-ups` | покупатель | свои пополнения, новые первыми, без `payment_id` и `client_secret` |
 | `GET /top-ups/{top_up_id}` | покупатель | своё пополнение; чужое и несуществующее — 404 `top_up_not_found` |
 | `POST /webhooks/operator` | оператор, подпись `Paymock-Signature` | 200 `{outcome: applied \| duplicate \| late \| rejected}`; нет или неверная подпись — 400 `webhook_signature_invalid` |
+| `POST /reconciliation/runs` | панель, `SHOP_PANEL_KEY` | 201 запуск сверки — итог `succeeded` или `failed`; идёт другой запуск — 409 `reconciliation_in_progress` (`extra.run_id`) |
+| `GET /reconciliation/runs` | панель | запуски, новые первыми (`started_at`, затем `id`) |
+| `GET /reconciliation/runs/{run_id}` | панель | запуск; нет такого — 404 `reconciliation_run_not_found` |
+| `GET /reconciliation/runs/{run_id}/items?action=` | панель | что запуск сделал с каждым событием, в порядке обработки; фильтр по действию; нет запуска — 404 |
 
 Ручки покупателя требуют `Authorization: Bearer <access_token>`: без заголовка — 401 `token_missing`, негодный или
-чужой токен — 401 `token_invalid`, истёкший — 401 `token_expired`.
+чужой токен — 401 `token_invalid`, истёкший — 401 `token_expired`. Ручки панели (D-0033) — `Authorization: Bearer
+<SHOP_PANEL_KEY>`: без заголовка — 401 `api_key_missing`, неверный ключ, иная схема или токен покупателя — 401
+`api_key_invalid`. Подробно — [reconciliation.md](reconciliation.md).
 
 Данные — схема `shop`: `customers`, `accounts` (один счёт на покупателя, USD, баланс не ниже нуля), `products` (цена
 больше нуля), `orders` (сумма больше нуля, статус `unpaid | paid`, `paid_at` заполнен ровно у `paid`),
 `ledger_entries` (проводки, только вставка; `top_up_id` — FK на пополнение), `top_ups` (пополнения: ключ уникален у
 покупателя, платёж оператора — у одного пополнения, `succeeded` ровно у зачисленного), `webhook_events` (журнал
-приёма вебхука, строка на запрос), `inbox` (отметки применённых событий оператора). Структура и демо-сид — разные
+приёма вебхука, строка на запрос), `inbox` (отметки применённых событий оператора; старше 14 дней удаляются),
+`reconciliation_runs` / `reconciliation_items` / `reconciliation_cursor` (запуски сверки, их операции, позиция в ленте
+оператора; `top_ups.recovered_by_run_id` — запуск, восстановивший пополнение). Структура и демо-сид — разные
 ревизии. Сид: покупатели «Анна», «Борис», «Fuzz» (учётная запись фаззинга), «Вера», «Глеб», «Дина», «Егор» со счётом
 0.00 каждый; товары `HEADPHONES-80` (80.00), `MUG-15` (15.00), `BACKPACK-120` (120.50).
 
@@ -145,13 +156,15 @@ ISO-8601 с зоной. Списки — страницы limit/offset (см. §
    `payment.expired` — `failed` / `expired`, проводки нет. Из `created` событие заполняет id платежа.
 
 Всё, кроме неверной подписи, отвечает 200: повтор оператора исхода не изменит. 503 `busy` — только сбой хранилища,
-оператор повторит. Тот же шаг расчёта вызовет сверка (4.2) с `credited_via = reconciliation`.
+оператор повторит. Тот же шаг расчёта вызывает сверка (4.2) с `credited_via = reconciliation` — см.
+[reconciliation.md](reconciliation.md).
 
 | Переменная `shop-api` | По умолчанию | Что |
 |---|---|---|
 | `OPERATOR_API_URL` | — (dev: `http://paymock-api:8000/api/paymock`) | API оператора |
 | `OPERATOR_API_KEY` | — (dev: `${PAYMOCK_MERCHANT_API_KEY}`) | ключ магазина у оператора |
-| `OPERATOR_WEBHOOK_SECRET` | — (dev: `${PAYMOCK_MERCHANT_WEBHOOK_SECRET}`), не короче 16 | секрет подписи вебхука |
+| `OPERATOR_WEBHOOK_SECRET` | — (dev: `${PAYMOCK_MERCHANT_WEBHOOK_SECRET}`), не короче 16 | секрет подписи вебхука; только `shop-api`, `shop-worker` его не получает |
+| `SHOP_PANEL_KEY` | — (dev: `pk_payrecon_dev_panel_key`), не короче 16 | ключ панели сверки (D-0033) |
 | `OPERATOR_TIMEOUT_S` / `OPERATOR_CONNECT_TIMEOUT_S` | 5 / 2 | таймауты вызова оператора |
 
 ## Списки
@@ -336,7 +349,7 @@ OpenAPI — `/api/<svc>/openapi.json`, Swagger UI — `/api/<svc>/docs`.
 ## Запуск
 
 ```bash
-docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API, worker и scheduler paymock
+docker compose up -d --build --wait   # postgres, nats, миграции обеих схем, оба API, worker и scheduler обоих сервисов
 curl localhost:8000/api/shop/ready
 curl localhost:8001/api/paymock/ready
 docker compose down                   # тома pgdata и natsdata остаются; -v удаляет данные
