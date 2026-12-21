@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "gen:api": "openapi-typescript \"${SHOP_API_URL:-http://localhost:8000}/api/shop/openapi.json\" -o src/api/shop.d.ts && openapi-typescript \"${PAYMOCK_API_URL:-http://localhost:8001}/api/paymock/openapi.json\" -o src/api/paymock.d.ts"
+    "gen:api": "openapi-typescript \"${SHOP_API_URL:-http://localhost:8000}/api/shop/openapi.json\" -o src/api/generated/shop.d.ts && openapi-typescript \"${PAYMOCK_API_URL:-http://localhost:8001}/api/paymock/openapi.json\" -o src/api/generated/paymock.d.ts"
   },
   "dependencies": {
     "react": "^19.3.1",
