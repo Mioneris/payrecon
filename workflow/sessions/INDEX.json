@@ -9,15 +9,15 @@
    "first_message": "/model",
    "first_message_line": 8,
    "start_utc": "2026-12-21T05:44:09.982Z",
-   "end_utc": "2026-12-21T20:32:21.120Z",
-   "lines": 5605,
-   "bytes": 12687114,
+   "end_utc": "2026-12-22T01:15:41.801Z",
+   "lines": 5787,
+   "bytes": 13648458,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 5605,
-     "bytes": 12687114
+     "last_line": 5787,
+     "bytes": 13648458
     }
    ],
    "windows": {
@@ -38,11 +38,18 @@
      "trigger": "manual",
      "preTokens": 334054,
      "postTokens": 29217
+    },
+    {
+     "line": 5616,
+     "trigger": "auto",
+     "preTokens": 356267,
+     "postTokens": 28969
     }
    ],
    "compact_summaries": [
     1549,
-    3341
+    3341,
+    5618
    ],
    "tool_results": 0,
    "model_calls_files": 1,
@@ -1780,15 +1787,15 @@
    "first_message": "/continue .claude/scratchpad-acceptance-load.md",
    "first_message_line": 9,
    "start_utc": "2026-12-21T18:12:35.933Z",
-   "end_utc": "2026-12-21T20:13:46.287Z",
-   "lines": 2792,
-   "bytes": 5856097,
+   "end_utc": "2026-12-21T21:05:30.428Z",
+   "lines": 2831,
+   "bytes": 6115447,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 2792,
-     "bytes": 5856097
+     "last_line": 2831,
+     "bytes": 6115447
     }
    ],
    "windows": {
@@ -1797,8 +1804,17 @@
    },
    "subagents": [],
    "subagents_by_type": {},
-   "compacts": [],
-   "compact_summaries": [],
+   "compacts": [
+    {
+     "line": 2803,
+     "trigger": "auto",
+     "preTokens": 446999,
+     "postTokens": 24286
+    }
+   ],
+   "compact_summaries": [
+    2805
+   ],
    "tool_results": 0,
    "model_calls_files": 1,
    "files": [
@@ -1901,15 +1917,15 @@
    "first_message": "/continue .claude/scratchpad-workflow-export.md Финал подфазы 8.1 «Workflow и экспорт сессий» — шаг `final` ([[D-0037]]): подготовка (s1–s6) сделана дорожкой D, теперь — прогон на полном наборе сессий",
    "first_message_line": 8,
    "start_utc": "2026-12-21T20:19:02.015Z",
-   "end_utc": "2026-12-21T20:31:22.773Z",
-   "lines": 437,
-   "bytes": 3834226,
+   "end_utc": "2026-12-21T21:25:40.525Z",
+   "lines": 476,
+   "bytes": 4073432,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 437,
-     "bytes": 3834226
+     "last_line": 476,
+     "bytes": 4073432
     }
    ],
    "windows": {
@@ -1918,10 +1934,19 @@
    },
    "subagents": [],
    "subagents_by_type": {},
-   "compacts": [],
-   "compact_summaries": [],
+   "compacts": [
+    {
+     "line": 449,
+     "trigger": "auto",
+     "preTokens": 204747,
+     "postTokens": 22900
+    }
+   ],
+   "compact_summaries": [
+    451
+   ],
    "tool_results": 3,
-   "model_calls_files": 0,
+   "model_calls_files": 1,
    "files": [
     "sessions/lane-workflow/d7e0313e-7e04-404c-a2b5-0a38a7b325ef.jsonl"
    ]
@@ -1969,15 +1994,15 @@
    "first_message": "/continue .claude/scratchpad-recruiter-acceptance.md",
    "first_message_line": 9,
    "start_utc": "2026-12-21T20:36:10.400Z",
-   "end_utc": "2026-12-21T21:01:55.248Z",
-   "lines": 622,
-   "bytes": 3930221,
+   "end_utc": "2026-12-21T22:01:00.106Z",
+   "lines": 707,
+   "bytes": 4263317,
    "parts": [
     {
      "part": null,
      "first_line": 1,
-     "last_line": 622,
-     "bytes": 3930221
+     "last_line": 707,
+     "bytes": 4263317
     }
    ],
    "windows": {
@@ -1986,10 +2011,19 @@
    },
    "subagents": [],
    "subagents_by_type": {},
-   "compacts": [],
-   "compact_summaries": [],
+   "compacts": [
+    {
+     "line": 679,
+     "trigger": "auto",
+     "preTokens": 261611,
+     "postTokens": 24006
+    }
+   ],
+   "compact_summaries": [
+    681
+   ],
    "tool_results": 1,
-   "model_calls_files": 0,
+   "model_calls_files": 1,
    "files": [
     "sessions/maddevs/860230b1-0d65-4c35-a942-3a29f73a2950.jsonl"
    ]
@@ -2039,7 +2073,7 @@
    "refs-scout": 3,
    "web-fetch": 1
   },
-  "compacts": 5,
+  "compacts": 9,
   "by_role": {
    "штаб": {
     "sessions": 1,
